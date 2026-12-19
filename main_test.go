@@ -31,8 +31,8 @@ const (
 
 // start serves a new data directory on a loopback port, for the address me@example.org and the
 // domain example.net, with a certificate made for the listener's IP address. It returns the
-// listener's address, the mailbox, and a pool that holds the certificate.
-func start(t *testing.T) (string, *mailbox, *x509.CertPool) {
+// listener's address, the mailbox, and a client's TLS settings that trust the certificate alone.
+func start(t *testing.T) (string, *mailbox, *tls.Config) {
 	opened, err := openMailbox(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -69,15 +69,19 @@ func start(t *testing.T) (string, *mailbox, *x509.CertPool) {
 	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
-	return listener.Addr().String(), opened, trusted
+	return listener.Addr().String(), opened, &tls.Config{RootCAs: trusted, ServerName: template.IPAddresses[0].String()}
 }
 
-func connect(t *testing.T, address string) *client.Client {
+// connect returns a connection that STARTTLS has encrypted under the settings.
+func connect(t *testing.T, address string, encryption *tls.Config) *client.Client {
 	connection, err := client.Dial(address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { connection.Close() })
+	if err := connection.StartTLS(encryption); err != nil {
+		t.Fatal(err)
+	}
 	return connection
 }
 
@@ -130,10 +134,10 @@ func storedUIDs(t *testing.T, stored *mailbox) []uint32 {
 }
 
 func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
-	address, opened, _ := start(t)
+	address, opened, encryption := start(t)
 	for index, recipients := range [][]string{{"me@example.org"}, {"anyone@example.net"}, {"ME@Example.Org", "other@EXAMPLE.net"}} {
 		message := "Subject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
-		if code := send(t, connect(t, address), recipients, message); code != 250 {
+		if code := send(t, connect(t, address, encryption), recipients, message); code != 250 {
 			t.Fatalf("the server answered %d for %v", code, recipients)
 		}
 		uids := storedUIDs(t, opened)
@@ -148,9 +152,9 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 }
 
 func TestOtherRecipientsAreRefused(t *testing.T) {
-	address, opened, _ := start(t)
+	address, opened, encryption := start(t)
 	for _, recipients := range [][]string{{"other@example.org"}, {"me@example.com"}, {"me@sub.example.net"}, {"postmaster"}, {"me@example.org", "me@example.com"}} {
-		if code := send(t, connect(t, address), recipients, "Subject: refused\r\n\r\n"); code != 550 {
+		if code := send(t, connect(t, address, encryption), recipients, "Subject: refused\r\n\r\n"); code != 550 {
 			t.Errorf("the server answered %d for %v", code, recipients)
 		}
 	}
@@ -159,63 +163,77 @@ func TestOtherRecipientsAreRefused(t *testing.T) {
 	}
 }
 
-func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
-	address, opened, trusted := start(t)
-	host, _, err := net.SplitHostPort(address)
+func TestMailWaitsForSTARTTLS(t *testing.T) {
+	address, opened, encryption := start(t)
+	connection, err := client.Dial(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The second connection offers one TLS version and one cipher suite, which the header then names.
-	for index, protocol := range []string{"ESMTP", "ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)"} {
-		dialed, err := net.Dial("tcp", address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer dialed.Close()
-		connection, err := client.NewClient(dialed, host)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := connection.Hello("client(1).example"); err != nil {
-			t.Fatal(err)
-		}
-		if index == 1 {
-			if err := connection.StartTLS(&tls.Config{
-				RootCAs:      trusted,
-				ServerName:   host,
-				MaxVersion:   tls.VersionTLS12,
-				CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		before := time.Now().Truncate(time.Second)
-		if code := send(t, connection, []string{"me@example.org"}, "Subject: traced\r\n\r\n"); code != 250 {
-			t.Fatalf("the server answered %d", code)
-		}
-		content, err := os.ReadFile(opened.messagePath(storedUIDs(t, opened)[index]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		received, _, _ := strings.Cut(string(content), "\r\n")
-		date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with %s; ", dialed.LocalAddr(), serverName, protocol))
-		stamped, err := time.Parse(time.RFC1123Z, date)
-		if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
-			t.Errorf("the message begins with %q, %v", received, err)
-		}
+	defer connection.Close()
+	message := "Subject: sent twice\r\n\r\n"
+	if code := send(t, connection, []string{"me@example.org"}, message); code != 530 {
+		t.Errorf("the server answered %d in plain text", code)
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 0 {
+		t.Errorf("the mailbox holds the UIDs %v after the plain text attempt", uids)
+	}
+	if err := connection.StartTLS(encryption); err != nil {
+		t.Fatal(err)
+	}
+	if code := send(t, connection, []string{"me@example.org"}, message); code != 250 {
+		t.Errorf("the server answered %d after STARTTLS", code)
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 1 {
+		t.Errorf("the mailbox holds the UIDs %v after STARTTLS", uids)
+	}
+}
+
+func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
+	address, opened, encryption := start(t)
+	dialed, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialed.Close()
+	connection, err := client.NewClient(dialed, encryption.ServerName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.Hello("client(1).example"); err != nil {
+		t.Fatal(err)
+	}
+	// The client offers one TLS version and one cipher suite, which the header then names.
+	encryption.MaxVersion = tls.VersionTLS12
+	encryption.CipherSuites = []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256}
+	if err := connection.StartTLS(encryption); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Truncate(time.Second)
+	if code := send(t, connection, []string{"me@example.org"}, "Subject: traced\r\n\r\n"); code != 250 {
+		t.Fatalf("the server answered %d", code)
+	}
+	content, err := os.ReadFile(opened.messagePath(storedUIDs(t, opened)[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	received, _, _ := strings.Cut(string(content), "\r\n")
+	date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); ", dialed.LocalAddr(), serverName))
+	stamped, err := time.Parse(time.RFC1123Z, date)
+	if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
+		t.Errorf("the message begins with %q, %v", received, err)
 	}
 }
 
 func TestMessageSizeLimit(t *testing.T) {
-	address, opened, _ := start(t)
-	connection := connect(t, address)
+	address, opened, encryption := start(t)
+	connection := connect(t, address, encryption)
 	if _, advertised := connection.Extension("SIZE"); advertised != strconv.Itoa(messageBytes) {
 		t.Errorf("the server advertises the size %q", advertised)
 	}
 	if code := send(t, connection, []string{"me@example.org"}, strings.Repeat("a", messageBytes-3)+"\r\n"); code != 250 {
 		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes-1)
 	}
-	if code := send(t, connect(t, address), []string{"me@example.org"}, strings.Repeat("a", messageBytes-2)+"\r\n"); code != 552 {
+	if code := send(t, connect(t, address, encryption), []string{"me@example.org"}, strings.Repeat("a", messageBytes-2)+"\r\n"); code != 552 {
 		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes)
 	}
 	entries, err := os.ReadDir(opened.directory)
@@ -225,12 +243,12 @@ func TestMessageSizeLimit(t *testing.T) {
 }
 
 func TestRecipientLimit(t *testing.T) {
-	address, opened, _ := start(t)
+	address, opened, encryption := start(t)
 	recipients := slices.Repeat([]string{"me@example.org"}, recipientLimit)
-	if code := send(t, connect(t, address), recipients, "Subject: at the limit\r\n\r\n"); code != 250 {
+	if code := send(t, connect(t, address, encryption), recipients, "Subject: at the limit\r\n\r\n"); code != 250 {
 		t.Errorf("the server answered %d for %d recipients", code, recipientLimit)
 	}
-	if code := send(t, connect(t, address), append(recipients, "me@example.org"), "Subject: over the limit\r\n\r\n"); code != 452 {
+	if code := send(t, connect(t, address, encryption), append(recipients, "me@example.org"), "Subject: over the limit\r\n\r\n"); code != 452 {
 		t.Errorf("the server answered %d for %d recipients", code, recipientLimit+1)
 	}
 	if uids := storedUIDs(t, opened); len(uids) != 1 {
@@ -239,8 +257,8 @@ func TestRecipientLimit(t *testing.T) {
 }
 
 func TestIdleConnectionEnds(t *testing.T) {
-	address, _, _ := start(t)
-	connection := connect(t, address)
+	address, _, encryption := start(t)
+	connection := connect(t, address, encryption)
 	connected := time.Now()
 	if _, _, err := connection.Text.ReadCodeLine(421); err != nil {
 		t.Fatal(err)

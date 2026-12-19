@@ -5,11 +5,12 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 ## What it serves
 
 - imaild listens for SMTP through [go-smtp](https://github.com/emersion/go-smtp) and offers STARTTLS with the certificate it loads at its start.
+- It accepts mail only over TLS: a MAIL command before STARTTLS gets the reply `530 5.7.0 Must issue a STARTTLS command first`.
 - It accepts a message for each recipient that `-recipients` names, by its whole address or by its domain, whatever the letters' case. Every other recipient gets a 550 reply.
 - It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
 - It answers 452 to a recipient past its recipient limit.
 - It answers 421 to a connection that stays idle for its timeout.
-- Each message goes to the INBOX under a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the protocol, and the time. For an encrypted connection it also names the TLS version and cipher suite.
+- Each message goes to the INBOX under a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
 - The server answers 250 once the disk holds the message.
 
 ## Running it
@@ -54,4 +55,4 @@ done
 
 ## Tests
 
-`go test` sends mail to the server with the standard library's `net/smtp` client over a loopback listener and reads the mailbox's directory. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks) over STARTTLS.
+`go test` sends mail to the server with the standard library's `net/smtp` client over a loopback listener and reads the mailbox's directory. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS.

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Sends mail with swaks to the imaild binary that the first argument names, over STARTTLS that swaks
-# verifies against the server's certificate, and fails unless the INBOX holds exactly the accepted message.
+# Sends mail with swaks to the imaild binary that the first argument names, in plain text and over
+# STARTTLS that swaks verifies against the server's certificate, and fails unless the INBOX holds
+# exactly the message that swaks sent over STARTTLS to an accepted recipient.
 set -euo pipefail
 imaild=$(realpath "$1")
 work=$(mktemp -d)
@@ -13,18 +14,25 @@ server=$!
 until (exec 3<> /dev/tcp/127.0.0.1/2526) 2> /dev/null; do
     sleep 0.1
 done
+# send passes its arguments after the second to swaks and stores swaks's exit status.
 send() {
-    swaks --server localhost --port 2526 -4 --helo client.example --from sender@example.com --to "$1" --body "$2" \
-        --tls --tls-verify --tls-ca-path "$work/certificate.pem"
+    status=0
+    swaks --server localhost --port 2526 -4 --helo client.example --from sender@example.com --to "$1" --body "$2" "${@:3}" || status=$?
 }
+encryption=(--tls --tls-verify --tls-ca-path "$work/certificate.pem")
 
-send Anyone@Example.NET 'a line from swaks'
+# swaks exits with status 23 when the server refuses MAIL.
+send me@example.org 'a line in plain text'
+test "$status" = 23
+test -z "$(ls "$work/data/INBOX")"
+
+send Anyone@Example.NET 'a line from swaks' "${encryption[@]}"
+test "$status" = 0
 grep -q '^Received: from client.example (127.0.0.1:[0-9]*) by mail.example.org with ESMTPS (TLS' "$work/data/INBOX/1"
 grep -q 'a line from swaks' "$work/data/INBOX/1"
 
 # swaks exits with status 24 when the server refuses every recipient.
-status=0
-send other@example.org 'a refused line' || status=$?
+send other@example.org 'a refused line' "${encryption[@]}"
 test "$status" = 24
 test "$(ls "$work/data/INBOX")" = 1
-echo "swaks delivered one message and was refused one"
+echo "swaks delivered one message over STARTTLS and was refused two"

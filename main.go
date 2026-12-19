@@ -1,5 +1,5 @@
-// The imaild command receives one person's mail over SMTP and stores each message as a file in the
-// INBOX directory under a data directory.
+// The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
+// a file in the INBOX directory under a data directory.
 package main
 
 import (
@@ -33,7 +33,11 @@ type session struct {
 	connection *smtp.Conn
 }
 
+// Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
 func (s *session) Mail(string, *smtp.MailOptions) error {
+	if _, encrypted := s.connection.TLSConnectionState(); !encrypted {
+		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "Must issue a STARTTLS command first"}
+	}
 	return nil
 }
 
@@ -50,18 +54,15 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 // own refusal of a message. The client chose its HELO name, so the header keeps only the characters
 // of a host name or an address literal.
 func (s *session) Data(message io.Reader) error {
-	protocol := "ESMTP"
-	if state, encrypted := s.connection.TLSConnectionState(); encrypted {
-		protocol = "ESMTPS (" + tls.VersionName(state.Version) + " " + tls.CipherSuiteName(state.CipherSuite) + ")"
-	}
-	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(fmt.Sprintf("Received: from %s (%s) by %s with %s; %s\r\n",
+	state, _ := s.connection.TLSConnectionState()
+	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\n",
 		strings.Map(func(character rune) rune {
 			if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]", character) {
 				return character
 			}
 			return '?'
 		}, s.connection.Hostname()),
-		s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, protocol, time.Now().Format(time.RFC1123Z))), message))
+		s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))), message))
 	var refusal *smtp.SMTPError
 	if err == nil || errors.As(err, &refusal) {
 		return err
