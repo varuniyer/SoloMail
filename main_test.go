@@ -227,7 +227,7 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 		{[]string{"any.local-part@example.net"}, []string{"Delivered-To: any.local-part@example.net"}},
 		{[]string{"ME@Example.Org", "other@EXAMPLE.net"}, []string{"Delivered-To: ME@Example.Org", "Delivered-To: other@EXAMPLE.net"}},
 	} {
-		message := "Subject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
+		message := "From: someone@example.com\r\nSubject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
 		if code := send(t, connection, "sender@example.com", accepted.recipients, message); code != 250 {
 			t.Fatalf("the server answered %d for %v", code, accepted.recipients)
 		}
@@ -245,7 +245,7 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 func TestOtherRecipientsAreRefused(t *testing.T) {
 	address, opened, encryption := start(t, fakeResolver{})
 	for _, recipients := range [][]string{{"other@example.org"}, {"me@example.com"}, {"me@sub.example.net"}, {"postmaster"}, {"me@example.org", "me@example.com"}} {
-		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "Subject: refused\r\n\r\n"); code != 550 {
+		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "From: someone@example.com\r\nSubject: refused\r\n\r\n"); code != 550 {
 			t.Errorf("the server answered %d for %v", code, recipients)
 		}
 	}
@@ -261,7 +261,7 @@ func TestMailWaitsForSTARTTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	message := "Subject: sent twice\r\n\r\n"
+	message := "From: someone@example.com\r\nSubject: sent twice\r\n\r\n"
 	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, message); code != 530 {
 		t.Errorf("the server answered %d in plain text", code)
 	}
@@ -300,7 +300,7 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := time.Now().Truncate(time.Second)
-	message := "Subject: traced\r\n\r\n"
+	message := "From: someone@example.com\r\nSubject: traced\r\n\r\n"
 	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, message); code != 250 {
 		t.Fatalf("the server answered %d", code)
 	}
@@ -314,14 +314,15 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 
 func TestMessageSizeLimit(t *testing.T) {
 	address, opened, encryption := start(t, fakeResolver{})
+	header := "From: someone@example.com\r\n\r\n"
 	connection := connect(t, address, encryption, "client.example")
 	if _, advertised := connection.Extension("SIZE"); advertised != strconv.Itoa(messageBytes) {
 		t.Errorf("the server advertises the size %q", advertised)
 	}
-	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, strings.Repeat("a", messageBytes-3)+"\r\n"); code != 250 {
+	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-3-len(header))+"\r\n"); code != 250 {
 		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes-1)
 	}
-	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, strings.Repeat("a", messageBytes-2)+"\r\n"); code != 552 {
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-2-len(header))+"\r\n"); code != 552 {
 		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes)
 	}
 	entries, err := os.ReadDir(opened.directory)
@@ -333,10 +334,10 @@ func TestMessageSizeLimit(t *testing.T) {
 func TestRecipientLimit(t *testing.T) {
 	address, opened, encryption := start(t, fakeResolver{})
 	recipients := slices.Repeat([]string{"me@example.org"}, recipientLimit)
-	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "Subject: at the limit\r\n\r\n"); code != 250 {
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "From: someone@example.com\r\nSubject: at the limit\r\n\r\n"); code != 250 {
 		t.Errorf("the server answered %d for %d recipients", code, recipientLimit)
 	}
-	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", append(recipients, "me@example.org"), "Subject: over the limit\r\n\r\n"); code != 452 {
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", append(recipients, "me@example.org"), "From: someone@example.com\r\nSubject: over the limit\r\n\r\n"); code != 452 {
 		t.Errorf("the server answered %d for %d recipients", code, recipientLimit+1)
 	}
 	if uids := storedUIDs(t, opened); len(uids) != 1 {
@@ -377,7 +378,7 @@ func TestSPFResultIsReported(t *testing.T) {
 		{"someone@temperror.example", authres.SPFResult{Value: authres.ResultTempError, From: "temperror.example"}},
 		{"", authres.SPFResult{Value: authres.ResultPass, Helo: "helo.example"}},
 	} {
-		message := "Subject: checked\r\n\r\n"
+		message := "From: someone@example.com\r\nSubject: checked\r\n\r\n"
 		if code := send(t, connect(t, address, encryption, "helo.example"), checked.sender, []string{"me@example.org"}, message); code != 250 {
 			t.Fatalf("the server answered %d for the sender %q", code, checked.sender)
 		}
@@ -408,7 +409,7 @@ func TestDKIMResultsAreReported(t *testing.T) {
 			{Value: authres.ResultPass, Domain: "published.example"},
 		}},
 		{message, []authres.DKIMResult{{Value: authres.ResultNone}}},
-		{"Subject: a header without its empty line\r\n", []authres.DKIMResult{{Value: authres.ResultPermError}}},
+		{"From: someone@example.com\r\nSubject: a header without its empty line\r\n", []authres.DKIMResult{{Value: authres.ResultPermError}}},
 	} {
 		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, checked.message); code != 250 {
 			t.Fatalf("the server answered %d for message %d", code, index)
@@ -422,5 +423,105 @@ func TestDKIMResultsAreReported(t *testing.T) {
 		if !slices.Equal(reports, checked.reports) {
 			t.Errorf("message %d got the results %+v", index, reports)
 		}
+	}
+}
+
+func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
+	key, keyRecord := signingKey(t)
+	authorized := []string{"v=spf1 ip4:127.0.0.1 -all"}
+	address, opened, encryption := start(t, fakeResolver{
+		records: map[string][]string{
+			"reject.example":                            authorized,
+			"_dmarc.reject.example":                     {"v=DMARC1; p=reject"},
+			"selector._domainkey.reject.example":        {keyRecord},
+			"selector._domainkey.mail.reject.example":   {keyRecord},
+			"mail.reject.example":                       authorized,
+			"strict.example":                            authorized,
+			"mail.strict.example":                       authorized,
+			"_dmarc.strict.example":                     {"v=DMARC1; p=reject; adkim=s; aspf=s"},
+			"selector._domainkey.strict.example":        {keyRecord},
+			"selector._domainkey.mail.strict.example":   {keyRecord},
+			"_dmarc.none.example":                       {"v=DMARC1; p=none"},
+			"_dmarc.subdomains.example":                 {"v=DMARC1; p=none; sp=reject"},
+			"_dmarc.malformed.example":                  {"v=DMARC1; p=unknown"},
+			"selector._domainkey.other.example":         {keyRecord},
+			"selector._domainkey.second.reject.example": {keyRecord},
+		},
+		failing: map[string]bool{
+			"selector._domainkey.failing.reject.example": true,
+			"selector._domainkey.failing.none.example":   true,
+			"failing.reject.example":                     true,
+			"_dmarc.failing.example":                     true,
+		},
+	})
+	stored := 0
+	for _, decided := range []struct {
+		name    string
+		sender  string
+		from    string
+		signers []string
+		code    int
+		result  authres.ResultValue
+	}{
+		{"aligned SPF alone", "bounces@reject.example", "reject.example", nil, 250, authres.ResultPass},
+		{"aligned DKIM alone", "bounces@other.example", "reject.example", []string{"reject.example"}, 250, authres.ResultPass},
+		{"neither check under reject", "bounces@other.example", "reject.example", nil, 550, ""},
+		{"an unaligned DKIM pass under reject", "bounces@other.example", "reject.example", []string{"other.example"}, 550, ""},
+		{"neither check under none", "bounces@other.example", "none.example", nil, 250, authres.ResultFail},
+		{"relaxed SPF from a subdomain", "bounces@mail.reject.example", "reject.example", nil, 250, authres.ResultPass},
+		{"relaxed DKIM from a subdomain", "bounces@other.example", "reject.example", []string{"mail.reject.example"}, 250, authres.ResultPass},
+		{"strict SPF from a subdomain", "bounces@mail.strict.example", "strict.example", nil, 550, ""},
+		{"strict DKIM from a subdomain", "bounces@other.example", "strict.example", []string{"mail.strict.example"}, 550, ""},
+		{"strict DKIM from the same domain", "bounces@other.example", "strict.example", []string{"strict.example"}, 250, authres.ResultPass},
+		{"the subdomain policy", "bounces@other.example", "sub.subdomains.example", nil, 550, ""},
+		{"the domain's own policy beside a subdomain policy", "bounces@other.example", "subdomains.example", nil, 250, authres.ResultFail},
+		{"a domain without a record", "bounces@other.example", "unpublished.example", nil, 250, authres.ResultNone},
+		{"a record with an unknown policy", "bounces@other.example", "malformed.example", nil, 250, authres.ResultPermError},
+		{"a failing lookup of the record", "bounces@reject.example", "failing.example", nil, 451, ""},
+		{"a failing lookup of the only aligned key under reject", "bounces@other.example", "reject.example", []string{"failing.reject.example"}, 451, ""},
+		{"a failing lookup of the aligned SPF record under reject", "bounces@failing.reject.example", "reject.example", nil, 451, ""},
+		{"a failing lookup of one key beside an aligned pass", "bounces@other.example", "reject.example", []string{"failing.reject.example", "second.reject.example"}, 250, authres.ResultPass},
+		{"a failing lookup of the only aligned key under none", "bounces@other.example", "none.example", []string{"failing.none.example"}, 250, authres.ResultTempError},
+	} {
+		message := "From: Someone <someone@" + decided.from + ">\r\nSubject: " + decided.name + "\r\n\r\nA line of text.\r\n"
+		for _, signer := range decided.signers {
+			message = signed(t, key, signer, message)
+		}
+		if code := send(t, connect(t, address, encryption, "client.example"), decided.sender, []string{"me@example.org"}, message); code != decided.code {
+			t.Errorf("the server answered %d for %s", code, decided.name)
+		}
+		uids := storedUIDs(t, opened)
+		if decided.code == 250 {
+			stored++
+		}
+		if len(uids) != stored {
+			t.Fatalf("the mailbox holds the UIDs %v after %s", uids, decided.name)
+		}
+		if decided.code == 250 {
+			results := reported(t, prepended(t, opened, uids[stored-1], message))
+			if report, isDMARC := results[len(results)-1].(*authres.DMARCResult); !isDMARC || report.Value != decided.result || report.From != decided.from {
+				t.Errorf("the server reported %+v for %s", results[len(results)-1], decided.name)
+			}
+		}
+	}
+}
+
+func TestMessageNeedsOneFromAddress(t *testing.T) {
+	address, opened, encryption := start(t, fakeResolver{})
+	for _, header := range []string{
+		"Subject: without a From header\r\n",
+		"From: first@example.com\r\nFrom: second@example.com\r\n",
+		"From: first@example.com, second@example.com\r\n",
+		"From: an unreadable address\r\n",
+	} {
+		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, header+"\r\nA line of text.\r\n"); code != 550 {
+			t.Errorf("the server answered %d for the header %q", code, header)
+		}
+	}
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, "FROM : \"One, Person\"\r\n <one@example.com>\r\n\r\nA line of text.\r\n"); code != 250 {
+		t.Errorf("the server answered %d for one folded From header", code)
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 1 {
+		t.Errorf("the mailbox holds the UIDs %v", uids)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,9 @@ import (
 	"blitiri.com.ar/go/spf"
 	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-msgauth/dkim"
+	"github.com/emersion/go-msgauth/dmarc"
 	"github.com/emersion/go-smtp"
+	"golang.org/x/net/publicsuffix"
 )
 
 // A backend gives each connection a session that delivers to the mailbox. The recipients are
@@ -76,10 +79,28 @@ func hostCharacters(name string) string {
 	}, name)
 }
 
+// organizationalDomain returns the domain one label below the domain's public suffix, in lower
+// case, or the whole domain when it is a public suffix itself.
+func organizationalDomain(domain string) string {
+	organizational, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(domain))
+	if err != nil {
+		return strings.ToLower(domain)
+	}
+	return organizational
+}
+
+// aligned tells whether DMARC counts a check of the authenticated domain for the From domain: the
+// two are equal under strict alignment and share an organizational domain under relaxed alignment.
+func aligned(authenticated, from string, mode dmarc.AlignmentMode) bool {
+	if mode == dmarc.AlignmentStrict {
+		return strings.EqualFold(authenticated, from)
+	}
+	return organizationalDomain(authenticated) == organizationalDomain(from)
+}
+
 // Data answers after the mailbox holds the message under its Delivered-To headers, a Received
-// header, and an Authentication-Results header. That header reports the SPF check of the MAIL FROM
-// domain, or of the HELO name under an empty MAIL FROM, and the check of each DKIM signature,
-// or a DKIM permerror for a header that go-msgauth fails to read.
+// header, and an Authentication-Results header that reports the message's SPF, DKIM, and DMARC
+// results. The SPF check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
 func (s *session) Data(message io.Reader) error {
 	content, err := io.ReadAll(message)
 	if err != nil {
@@ -88,18 +109,21 @@ func (s *session) Data(message io.Reader) error {
 	// One deadline covers every lookup, so a slow name server holds a session for 20 seconds at most.
 	lookups, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	lookupTXT := func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) }
 	helo := hostCharacters(s.connection.Hostname())
+	spfDomain := s.connection.Hostname()
 	spfResult, _ := spf.CheckHostWithSender(s.connection.Conn().RemoteAddr().(*net.TCPAddr).IP, s.connection.Hostname(), s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
 	spfReport := &authres.SPFResult{Value: authres.ResultValue(spfResult)}
 	if at := strings.LastIndex(s.sender, "@"); at >= 0 {
-		spfReport.From = hostCharacters(s.sender[at+1:])
+		spfDomain = s.sender[at+1:]
+		spfReport.From = hostCharacters(spfDomain)
 	} else {
 		spfReport.Helo = helo
 	}
 	results := []authres.Result{spfReport}
 	// go-msgauth verifies the first ten signatures, which bounds the work that one message asks for.
 	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(content), &dkim.VerifyOptions{
-		LookupTXT:        func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) },
+		LookupTXT:        lookupTXT,
 		MaxVerifications: 10,
 	})
 	if err != nil && !errors.Is(err, dkim.ErrTooManySignatures) {
@@ -119,6 +143,77 @@ func (s *session) Data(message io.Reader) error {
 		}
 		results = append(results, report)
 	}
+
+	// A header field is a line with the lines after it that begin with a space or a tab, and the
+	// header ends at the first empty line.
+	var fromValues []string
+	for header := content; len(header) > 0 && header[0] != '\r' && header[0] != '\n'; {
+		length := 0
+		for length < len(header) && (length == 0 || header[length] == ' ' || header[length] == '\t') {
+			lineLength := bytes.IndexByte(header[length:], '\n') + 1
+			if lineLength == 0 {
+				lineLength = len(header) - length
+			}
+			length += lineLength
+		}
+		name, value, _ := bytes.Cut(header[:length], []byte(":"))
+		if strings.EqualFold(string(bytes.TrimSpace(name)), "From") {
+			fromValues = append(fromValues, string(value))
+		}
+		header = header[length:]
+	}
+	var fromAddresses []*mail.Address
+	if len(fromValues) == 1 {
+		fromAddresses, _ = mail.ParseAddressList(strings.NewReplacer("\r", "", "\n", "").Replace(fromValues[0]))
+	}
+	if len(fromAddresses) != 1 {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
+	}
+	fromDomain := fromAddresses[0].Address[strings.LastIndex(fromAddresses[0].Address, "@")+1:]
+
+	dmarcReport := &authres.DMARCResult{Value: authres.ResultNone, From: hostCharacters(fromDomain)}
+	record, err := dmarc.LookupWithOptions(fromDomain, &dmarc.LookupOptions{LookupTXT: lookupTXT})
+	inherited := err == dmarc.ErrNoPolicy && organizationalDomain(fromDomain) != strings.ToLower(fromDomain)
+	if inherited {
+		record, err = dmarc.LookupWithOptions(organizationalDomain(fromDomain), &dmarc.LookupOptions{LookupTXT: lookupTXT})
+	}
+	verdictOpen := dmarc.IsTempFail(err)
+	if err == nil {
+		policy := record.Policy
+		if inherited && record.SubdomainPolicy != "" {
+			policy = record.SubdomainPolicy
+		}
+		spfAligned := aligned(spfDomain, fromDomain, record.SPFAlignment)
+		passes := spfAligned && spfResult == spf.Pass
+		alignedCheckFailedTemporarily := spfAligned && spfResult == spf.TempError
+		for _, verification := range verifications {
+			if aligned(verification.Domain, fromDomain, record.DKIMAlignment) {
+				passes = passes || verification.Err == nil
+				alignedCheckFailedTemporarily = alignedCheckFailedTemporarily || dkim.IsTempFail(verification.Err)
+			}
+		}
+		// A temporary failure of an aligned check leaves the verdict open only where a later pass of
+		// that check would change what happens to the message.
+		switch {
+		case passes:
+			dmarcReport.Value = authres.ResultPass
+		case alignedCheckFailedTemporarily && policy == dmarc.PolicyNone:
+			dmarcReport.Value = authres.ResultTempError
+		case alignedCheckFailedTemporarily:
+			verdictOpen = true
+		case policy == dmarc.PolicyReject:
+			return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message fails DMARC, and the policy of its From domain asks to reject it."}
+		default:
+			dmarcReport.Value = authres.ResultFail
+		}
+	} else if err != dmarc.ErrNoPolicy {
+		dmarcReport.Value = authres.ResultPermError
+	}
+	if verdictOpen {
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 7, 1}, Message: "A DNS lookup failed temporarily, so the DMARC verdict for the message is still open."}
+	}
+	results = append(results, dmarcReport)
+
 	state, _ := s.connection.TLSConnectionState()
 	_, err = s.mailbox.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
 		helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),

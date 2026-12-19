@@ -13,6 +13,9 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - Each message goes to the INBOX under one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
 - It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds.
 - It verifies the first ten DKIM signatures (RFC 6376) of a message through [go-msgauth](https://github.com/emersion/go-msgauth) and reports each result in the same header.
+- It answers 550 to a message whose header holds anything other than one `From` header with one address.
+- It evaluates DMARC (RFC 7489) for the domain of that address, with the record that go-msgauth looks up and the organizational domain from [publicsuffix](https://pkg.go.dev/golang.org/x/net/publicsuffix). A subdomain without a record takes its organizational domain's record and that record's subdomain policy. A message passes when SPF or DKIM passes for a domain that the record's alignment modes match with the From domain.
+- A message that fails DMARC under the policy `reject` gets a 550 reply. A message whose verdict a temporary DNS failure leaves open gets a 451 reply, so its sender tries again. Every other message is stored with its DMARC result in the `Authentication-Results` header.
 - The server answers 250 once the disk holds the message.
 
 ## Running it
