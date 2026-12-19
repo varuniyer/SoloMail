@@ -14,10 +14,11 @@ server=$!
 until (exec 3<> /dev/tcp/127.0.0.1/2526) 2> /dev/null; do
     sleep 0.1
 done
+# The sender's domain is under .invalid, for which DNS holds no record, so SPF and DMARC find none.
 # send passes its arguments after the second to swaks and stores swaks's exit status.
 send() {
     status=0
-    swaks --server localhost --port 2526 -4 --helo client.example --from sender@example.com --to "$1" --body "$2" "${@:3}" || status=$?
+    swaks --server localhost --port 2526 -4 --helo client.example --from sender@client.invalid --to "$1" --body "$2" "${@:3}" || status=$?
 }
 encryption=(--tls --tls-verify --tls-ca-path "$work/certificate.pem")
 
@@ -30,6 +31,7 @@ send Anyone@Example.NET 'a line from swaks' "${encryption[@]}"
 test "$status" = 0
 test "$(head -n 1 "$work/data/INBOX/1")" = $'Delivered-To: Anyone@Example.NET\r'
 grep -q '^Received: from client.example (127.0.0.1:[0-9]*) by mail.example.org with ESMTPS (TLS' "$work/data/INBOX/1"
+grep -q '^Authentication-Results: mail.example.org; spf=none smtp.mailfrom=client.invalid; dkim=none ; dmarc=none header.from=client.invalid' "$work/data/INBOX/1"
 grep -q 'a line from swaks' "$work/data/INBOX/1"
 
 # swaks exits with status 24 when the server refuses every recipient.
