@@ -6,11 +6,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/emersion/go-smtp"
 )
@@ -22,12 +24,13 @@ type backend struct {
 	recipients map[string]bool
 }
 
-func (b *backend) NewSession(*smtp.Conn) (smtp.Session, error) {
-	return &session{backend: b}, nil
+func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
+	return &session{backend: b, connection: connection}, nil
 }
 
 type session struct {
 	*backend
+	connection *smtp.Conn
 }
 
 func (s *session) Mail(string, *smtp.MailOptions) error {
@@ -43,9 +46,22 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	return nil
 }
 
-// Data answers after the mailbox holds the message, and passes on go-smtp's own refusal of a message.
+// Data answers after the mailbox holds the message under a Received header, and passes on go-smtp's
+// own refusal of a message. The client chose its HELO name, so the header keeps only the characters
+// of a host name or an address literal.
 func (s *session) Data(message io.Reader) error {
-	_, err := s.mailbox.deliver(message)
+	protocol := "ESMTP"
+	if state, encrypted := s.connection.TLSConnectionState(); encrypted {
+		protocol = "ESMTPS (" + tls.VersionName(state.Version) + " " + tls.CipherSuiteName(state.CipherSuite) + ")"
+	}
+	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(fmt.Sprintf("Received: from %s (%s) by %s with %s; %s\r\n",
+		strings.Map(func(character rune) rune {
+			if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]", character) {
+				return character
+			}
+			return '?'
+		}, s.connection.Hostname()),
+		s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, protocol, time.Now().Format(time.RFC1123Z))), message))
 	var refusal *smtp.SMTPError
 	if err == nil || errors.As(err, &refusal) {
 		return err

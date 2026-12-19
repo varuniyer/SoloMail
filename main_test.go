@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	client "net/smtp"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/emersion/go-smtp"
 )
+
+const serverName = "mail.example.org"
 
 // start serves a new data directory on a loopback port, for the address me@example.org and the
 // domain example.net, with a certificate made for the listener's IP address. It returns the
@@ -54,6 +57,7 @@ func start(t *testing.T) (string, *mailbox, *x509.CertPool) {
 	trusted := x509.NewCertPool()
 	trusted.AddCert(certificate)
 	serving := smtp.NewServer(&backend{mailbox: opened, recipients: map[string]bool{"me@example.org": true, "example.net": true}})
+	serving.Domain = serverName
 	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
@@ -129,7 +133,7 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 			t.Fatalf("after message %d the mailbox holds the UIDs %v", index, uids)
 		}
 		content, err := os.ReadFile(opened.messagePath(uids[index]))
-		if err != nil || string(content) != message {
+		if _, afterReceived, _ := strings.Cut(string(content), "\r\n"); err != nil || afterReceived != message {
 			t.Errorf("UID %d holds %q, %v", uids[index], content, err)
 		}
 	}
@@ -147,23 +151,49 @@ func TestOtherRecipientsAreRefused(t *testing.T) {
 	}
 }
 
-func TestSTARTTLSCarriesAMessage(t *testing.T) {
+func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 	address, opened, trusted := start(t)
-	connection := connect(t, address)
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.StartTLS(&tls.Config{RootCAs: trusted, ServerName: host}); err != nil {
-		t.Fatal(err)
-	}
-	if _, encrypted := connection.TLSConnectionState(); !encrypted {
-		t.Fatal("the connection stayed in plain text after STARTTLS")
-	}
-	if code := send(t, connection, []string{"me@example.org"}, "Subject: encrypted\r\n\r\n"); code != 250 {
-		t.Fatalf("the server answered %d over TLS", code)
-	}
-	if uids := storedUIDs(t, opened); len(uids) != 1 {
-		t.Errorf("the mailbox holds the UIDs %v", uids)
+	// The second connection offers one TLS version and one cipher suite, which the header then names.
+	for index, protocol := range []string{"ESMTP", "ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256)"} {
+		dialed, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dialed.Close()
+		connection, err := client.NewClient(dialed, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := connection.Hello("client(1).example"); err != nil {
+			t.Fatal(err)
+		}
+		if index == 1 {
+			if err := connection.StartTLS(&tls.Config{
+				RootCAs:      trusted,
+				ServerName:   host,
+				MaxVersion:   tls.VersionTLS12,
+				CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := time.Now().Truncate(time.Second)
+		if code := send(t, connection, []string{"me@example.org"}, "Subject: traced\r\n\r\n"); code != 250 {
+			t.Fatalf("the server answered %d", code)
+		}
+		content, err := os.ReadFile(opened.messagePath(storedUIDs(t, opened)[index]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		received, _, _ := strings.Cut(string(content), "\r\n")
+		date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with %s; ", dialed.LocalAddr(), serverName, protocol))
+		stamped, err := time.Parse(time.RFC1123Z, date)
+		if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
+			t.Errorf("the message begins with %q, %v", received, err)
+		}
 	}
 }
