@@ -25,7 +25,6 @@ import (
 
 	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-msgauth/dkim"
-	"github.com/emersion/go-smtp"
 )
 
 const (
@@ -33,6 +32,7 @@ const (
 	messageBytes   = 1000
 	recipientLimit = 3
 	timeout        = time.Second
+	messageTimeout = 1500 * time.Millisecond
 )
 
 // A fakeResolver answers a TXT lookup from its records and an address lookup from its addresses,
@@ -113,14 +113,11 @@ func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
 		t.Fatal(err)
 	}
 	certificate, trusted := testCertificate(t, listener.Addr().(*net.TCPAddr).IP)
-	serving := smtp.NewServer(&backend{store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}})
-	serving.Domain = serverName
-	serving.MaxMessageBytes = messageBytes
-	serving.MaxRecipients = recipientLimit
-	serving.ReadTimeout = timeout
-	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
-	go serving.Serve(listener)
-	t.Cleanup(func() { serving.Close() })
+	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
+		encryption: &tls.Config{Certificates: []tls.Certificate{certificate}},
+		newSession: (&backend{hostname: serverName, store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}}).newSession}
+	go serving.serve(listener)
+	t.Cleanup(func() { listener.Close() })
 	return listener.Addr().String(), data, &tls.Config{RootCAs: trusted, ServerName: listener.Addr().(*net.TCPAddr).IP.String()}
 }
 
@@ -364,11 +361,11 @@ func TestMessageSizeLimit(t *testing.T) {
 	if _, advertised := connection.Extension("SIZE"); advertised != strconv.Itoa(messageBytes) {
 		t.Errorf("the server advertises the size %q", advertised)
 	}
-	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-3-len(header))+"\r\n"); code != 250 {
-		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes-1)
-	}
-	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-2-len(header))+"\r\n"); code != 552 {
+	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-2-len(header))+"\r\n"); code != 250 {
 		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes)
+	}
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, header+strings.Repeat("a", messageBytes-1-len(header))+"\r\n"); code != 552 {
+		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes+1)
 	}
 	entries, err := os.ReadDir(opened.directory)
 	if err != nil || len(entries) != 2 {
@@ -662,6 +659,10 @@ func TestListedPeerIsRefused(t *testing.T) {
 		}
 		if err := connection.Mail("sender@example.com"); (err == nil) != (dialed.code == 250) {
 			t.Errorf("MAIL from %s got %v", dialed.peer, err)
+		}
+		// RSET ends the message that an accepted MAIL began, so the next MAIL begins another one.
+		if err := connection.Reset(); err != nil {
+			t.Fatal(err)
 		}
 		if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, "From: someone@example.com\r\n\r\n"); code != dialed.code {
 			t.Errorf("the server answered %d to %s", code, dialed.peer)

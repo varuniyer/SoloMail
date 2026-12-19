@@ -157,18 +157,16 @@ func startSubmission(t *testing.T) *submissionServers {
 	}
 	served.queue.now = func() time.Time { return served.clock }
 	key, record := signingKey(t)
-	for index, backend := range []smtp.Backend{
-		&submission{account: account, recipients: map[string]bool{"me@example.org": true, "example.net": true},
-			signing: signing("example.org", "selector", key), queue: served.queue},
-		served.fakeRelay,
-	} {
-		serving := smtp.NewServer(backend)
-		serving.Domain = serverName
-		serving.MaxMessageBytes = messageBytes
-		serving.ReadTimeout = timeout
-		go serving.Serve(listeners[index])
-		t.Cleanup(func() { serving.Close() })
-	}
+	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account,
+		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signing: signing("example.org", "selector", key), queue: served.queue}).newSession}
+	go serving.serve(listeners[0])
+	t.Cleanup(func() { listeners[0].Close() })
+	relaying := smtp.NewServer(served.fakeRelay)
+	relaying.Domain = serverName
+	relaying.MaxMessageBytes = messageBytes
+	relaying.ReadTimeout = timeout
+	go relaying.Serve(listeners[1])
+	t.Cleanup(func() { relaying.Close() })
 	served.address = listeners[0].Addr().String()
 	served.encryption = &tls.Config{RootCAs: pools[0], ServerName: "127.0.0.1"}
 	served.resolver = fakeResolver{records: map[string][]string{"selector._domainkey.example.org": {record}}}

@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"github.com/emersion/go-msgauth/dkim"
-	"github.com/emersion/go-sasl"
-	"github.com/emersion/go-smtp"
 )
 
 // An account is the name of imaild's one user and the PBKDF2-HMAC-SHA-256 hash of that user's
@@ -81,64 +79,46 @@ func signing(domain, selector string, key crypto.Signer) *dkim.SignOptions {
 // A submission gives each connection of the submission listener a session that signs and queues
 // the account's messages. The recipients are the addresses and domains that imaild accepts mail for.
 type submission struct {
-	account    account
 	recipients map[string]bool
 	signing    *dkim.SignOptions
 	queue      *queue
 }
 
-func (s *submission) NewSession(connection *smtp.Conn) (smtp.Session, error) {
-	return &submissionSession{submission: s, connection: connection}, nil
+func (s *submission) newSession(connection *serverConnection) session {
+	return &submissionSession{submission: s, connection: connection}
 }
 
 // A submissionSession's envelope is that of the message in progress.
 type submissionSession struct {
 	*submission
-	connection    *smtp.Conn
-	authenticated bool
-	envelope      envelope
+	connection *serverConnection
+	envelope   envelope
 }
 
-func (s *submissionSession) AuthMechanisms() []string {
-	return []string{sasl.Plain}
-}
-
-func (s *submissionSession) Auth(mechanism string) (sasl.Server, error) {
-	if mechanism != sasl.Plain {
-		return nil, smtp.ErrAuthUnknownMechanism
-	}
-	return sasl.NewPlainServer(func(identity, user, password string) error {
-		if identity != "" && identity != user || !s.account.authenticates(user, password) {
-			return smtp.ErrAuthFailed
-		}
-		s.authenticated = true
-		return nil
-	}), nil
-}
-
-func (s *submissionSession) Mail(sender string, _ *smtp.MailOptions) error {
-	if !s.authenticated {
-		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "This server takes a message only after AUTH."}
+func (s *submissionSession) mail(sender string) *reply {
+	if !s.connection.authenticated {
+		return &reply{530, "5.7.0 This server takes a message only after AUTH."}
 	}
 	if !accepted(s.recipients, sender) {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The MAIL FROM address must be one that this server accepts mail for."}
+		return &reply{550, "5.7.1 The MAIL FROM address must be one that this server accepts mail for."}
 	}
 	s.envelope = envelope{Sender: sender}
 	return nil
 }
 
-func (s *submissionSession) Rcpt(to string, _ *smtp.RcptOptions) error {
-	s.envelope.Recipients = append(s.envelope.Recipients, to)
+func (s *submissionSession) rcpt(recipient string) *reply {
+	s.envelope.Recipients = append(s.envelope.Recipients, recipient)
 	return nil
 }
 
-// Data answers after the disk holds the message under a Received header and a DKIM signature in a
+// data answers after the disk holds the message under a Received header and a DKIM signature in a
 // file of the queue and then the envelope in a file of the same name. The envelope's file makes
 // the two a queued message, so it takes its name last. A value in added then asks for an attempt.
-func (s *submissionSession) Data(message io.Reader) error {
-	content, err := io.ReadAll(message)
-	if err != nil {
-		return err
+func (s *submissionSession) data(content []byte) *reply {
+	// A bare CR or LF would reach the relay, where a server that takes one for a line's end could
+	// read the rest of this message as commands.
+	if bytes.ContainsAny(bytes.ReplaceAll(content, []byte("\r\n"), nil), "\r\n") {
+		return &reply{550, "5.6.0 Each line of the message must end with CRLF, and a CR or an LF must stand nowhere else."}
 	}
 	fields, _ := splitHeader(content)
 	from, found := fromAddress(fields)
@@ -146,9 +126,9 @@ func (s *submissionSession) Data(message io.Reader) error {
 		return fromRefusal
 	}
 	if !accepted(s.recipients, from) {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The From header's address must be one that this server accepts mail for."}
+		return &reply{550, "5.7.1 The From header's address must be one that this server accepts mail for."}
 	}
-	state, _ := s.connection.TLSConnectionState()
+	state := s.connection.tlsState
 	signatureWriter, err := dkim.NewSigner(s.signing)
 	if err == nil {
 		if _, err = signatureWriter.Write(content); err == nil {
@@ -161,7 +141,7 @@ func (s *submissionSession) Data(message io.Reader) error {
 	}
 	if err == nil {
 		err = writeAndSync(messageFile, io.MultiReader(strings.NewReader(fmt.Sprintf("Received: by %s with ESMTPSA (%s %s); %s\r\n",
-			s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))+signatureWriter.Signature()), bytes.NewReader(content)))
+			s.queue.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))+signatureWriter.Signature()), bytes.NewReader(content)))
 		if err == nil {
 			s.envelope.Queued = s.queue.now()
 			err = saveJSON(strings.TrimSuffix(messageFile.Name(), ".message")+".envelope", s.envelope)
@@ -181,10 +161,6 @@ func (s *submissionSession) Data(message io.Reader) error {
 	return nil
 }
 
-func (s *submissionSession) Reset() {
+func (s *submissionSession) reset() {
 	s.envelope = envelope{}
-}
-
-func (s *submissionSession) Logout() error {
-	return nil
 }

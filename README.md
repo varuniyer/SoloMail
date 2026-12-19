@@ -4,13 +4,15 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 
 ## What it serves
 
-- imaild listens for SMTP through [go-smtp](https://github.com/emersion/go-smtp) and offers STARTTLS with the certificate it loads at its start.
+- imaild speaks SMTP (RFC 5321) through its own server on the standard library's `net` and `crypto/tls`, and offers STARTTLS with the certificate it loads at its start. It also advertises PIPELINING, SIZE, 8BITMIME, and ENHANCEDSTATUSCODES.
+- Only CRLF ends a line. A command line that holds a bare CR, a bare LF, or a NUL, or that is longer than 1000 bytes, gets a 500 reply and ends the connection. A message ends only with a line that holds one dot between two CRLFs, so a dot after a bare CR or LF is stored as a byte of the message.
+- A command that arrives in plain text together with STARTTLS gets a 503 reply and ends the connection. After the handshake the server reads commands from TLS alone.
 - It accepts mail only over TLS: a MAIL command before STARTTLS gets the reply `530 5.7.0 Must issue a STARTTLS command first`.
 - It looks the peer's address up in each DNS blocklist zone (RFC 5782) that `-blocklists` names, once for each connection after STARTTLS and in all zones at once, and answers 550 to MAIL from a listed peer. The reply and the log leave the zones unnamed, so a zone name may hold a private key. A zone lists a peer with an answer in 127.0.0.0/8. Some zone operators answer a query from a cloud provider's resolver with an address in 127.255.255.0/24, and imaild takes that answer, a failed lookup, and a lookup that takes over 20 seconds as an unlisted peer.
 - It accepts a recipient that `-recipients` names by its whole address, and every address at a domain that `-recipients` names, whatever the letters' case. Every other recipient gets a 550 reply, an address at a subdomain of a named domain included.
-- It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
+- It advertises its message size limit through SIZE and answers 552 to a message that is larger, and to a MAIL command whose SIZE parameter is larger.
 - It answers 452 to a recipient past its recipient limit.
-- It answers 421 to a connection that stays idle for its timeout.
+- It answers 421 to a connection that stays idle for its timeout, to one whose message takes longer than `-message-timeout` to arrive, and to one that sends more than 50 commands and one RCPT for each recipient of the recipient limit without an accepted message.
 - Each stored message begins with a `Return-Path` header that holds the MAIL FROM address (RFC 5321 section 4.4), one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The `Received` header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
 - It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds as well.
 - It verifies the first ten DKIM signatures (RFC 6376) of a message through [go-msgauth](https://github.com/emersion/go-msgauth) and reports each result in the same header.
@@ -23,9 +25,10 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 ## Submission
 
 - imaild serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener.
-- It offers AUTH with the PLAIN mechanism through [go-sasl](https://github.com/emersion/go-sasl) for one account, whose name is `-user` and whose password has the hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
+- It offers AUTH with the PLAIN mechanism (RFC 4954) for one account, whose name is `-user` and whose password has the hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
 - The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
-- The message size limit, the recipient limit, and the timeout of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
+- It answers 550 to a message that holds a CR or an LF outside of a CRLF, because the relay would receive that byte.
+- The limits and the timeouts of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
 - It puts a `Received` header before the message, which holds four things: the server's name, the protocol `ESMTPSA`, the TLS version and cipher suite, and the time.
 - It signs each message with DKIM through go-msgauth, for the domain `-dkim-domain` under the selector `-dkim-selector`, with the RSA or Ed25519 key in the file that `-dkim-key` names, and with relaxed canonicalization of the header and the body. The signature covers the header fields that the `signing` function in submission.go lists.
 - It answers 250 once the disk holds the signed message and its envelope in the queue.
@@ -52,12 +55,13 @@ imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.
 
 The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
 
-`imaild hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Four more flags set its limits and checks:
+`imaild hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Five more flags set its limits and checks:
 
-- `-message-bytes` sets the size that a message must stay below, and starts at 50 MB.
+- `-message-bytes` sets the size of the largest message, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.
 - `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
 - `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.
+- `-message-timeout` sets the wait for a whole message after DATA, and starts at 30 minutes.
 
 ## Storage
 
@@ -90,4 +94,4 @@ done
 
 ## Tests
 
-`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS, which a second imaild takes as the first one's relay.
+`go test` sends mail to both listeners over loopback with the standard library's `net/smtp` client, with [go-smtp](https://github.com/emersion/go-smtp)'s client, and with lines that the test writes itself, and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS, which a second imaild takes as the first one's relay.

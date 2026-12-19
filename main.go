@@ -28,7 +28,6 @@ import (
 	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
-	"github.com/emersion/go-smtp"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -70,59 +69,52 @@ func blocklisted(lookups context.Context, resolver spf.DNSResolver, blocklists [
 // the addresses and domains that it accepts mail for, in lower case. The resolver answers the DNS
 // lookups of the checks, and the blocklists are the zones that may list a peer.
 type backend struct {
+	hostname   string
 	store      *store
 	recipients map[string]bool
 	resolver   spf.DNSResolver
 	blocklists []string
 }
 
-// go-smtp asks for a new session at the first EHLO after STARTTLS, so the blocklists answer once
-// for each connection that can send mail.
-func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
-	opened := &deliverySession{backend: b, connection: connection}
-	if _, encrypted := connection.TLSConnectionState(); encrypted {
-		lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
-		defer cancel()
-		opened.blocklisted = blocklisted(lookups, b.resolver, b.blocklists, connection.Conn().RemoteAddr().(*net.TCPAddr).IP)
-	}
-	return opened, nil
+// The server asks for a session once TLS covers a connection, so the blocklists answer once for
+// each connection that can send mail.
+func (b *backend) newSession(connection *serverConnection) session {
+	lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
+	defer cancel()
+	return &deliverySession{backend: b, connection: connection, blocklisted: blocklisted(lookups, b.resolver, b.blocklists, connection.peer.IP)}
 }
 
-// A deliverySession's deliveredTo holds one Delivered-To header line for each recipient that it has
-// accepted for the message in progress, with the address as the client wrote it. Its sender is
-// that message's MAIL FROM address.
+// A deliverySession's deliveredTo holds one Delivered-To header line for each recipient that it
+// has accepted for the message in progress, with the address as the client wrote it. Its sender
+// is that message's MAIL FROM address.
 type deliverySession struct {
 	*backend
-	connection  *smtp.Conn
+	connection  *serverConnection
 	sender      string
 	deliveredTo string
 	blocklisted bool
 }
 
-// Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
-func (s *deliverySession) Mail(sender string, _ *smtp.MailOptions) error {
-	if _, encrypted := s.connection.TLSConnectionState(); !encrypted {
-		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "Must issue a STARTTLS command first"}
-	}
+func (s *deliverySession) mail(sender string) *reply {
 	if s.blocklisted {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "A DNS blocklist that this server consults lists your address."}
+		return &reply{550, "5.7.1 A DNS blocklist that this server consults lists your address."}
 	}
 	s.sender = sender
 	return nil
 }
 
 // accepted tells whether the recipients name the address as a whole or name its domain, whatever
-// the letters' case. go-smtp passes "postmaster" without a domain, which they then name only as a whole.
+// the letters' case. A client may write "postmaster" without a domain, which they then name only as a whole.
 func accepted(recipients map[string]bool, address string) bool {
 	address = strings.ToLower(address)
 	return recipients[address] || recipients[address[strings.LastIndex(address, "@")+1:]]
 }
 
-func (s *deliverySession) Rcpt(to string, _ *smtp.RcptOptions) error {
-	if !accepted(s.recipients, to) {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "This server holds mail only for the addresses and domains it accepts."}
+func (s *deliverySession) rcpt(recipient string) *reply {
+	if !accepted(s.recipients, recipient) {
+		return &reply{550, "5.1.1 This server holds mail only for the addresses and domains it accepts."}
 	}
-	s.deliveredTo += "Delivered-To: " + to + "\r\n"
+	s.deliveredTo += "Delivered-To: " + recipient + "\r\n"
 	return nil
 }
 
@@ -205,22 +197,18 @@ func fromAddress(fields []headerField) (string, bool) {
 	return addresses[0].Address, true
 }
 
-var fromRefusal = &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
+var fromRefusal = &reply{550, "5.7.1 The message must carry exactly one From header that holds exactly one address."}
 
-// Data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
+// data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
 // Authentication-Results headers. The last reports the SPF, DKIM, and DMARC results, and the SPF
 // check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
-func (s *deliverySession) Data(message io.Reader) error {
-	content, err := io.ReadAll(message)
-	if err != nil {
-		return err
-	}
+func (s *deliverySession) data(content []byte) *reply {
 	lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
 	defer cancel()
 	lookupTXT := func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) }
-	helo := hostCharacters(s.connection.Hostname())
-	spfDomain := s.connection.Hostname()
-	spfResult, _ := spf.CheckHostWithSender(s.connection.Conn().RemoteAddr().(*net.TCPAddr).IP, s.connection.Hostname(), s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
+	helo := hostCharacters(s.connection.helo)
+	spfDomain := s.connection.helo
+	spfResult, _ := spf.CheckHostWithSender(s.connection.peer.IP, s.connection.helo, s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
 	spfReport := &authres.SPFResult{Value: authres.ResultValue(spfResult)}
 	if at := strings.LastIndex(s.sender, "@"); at >= 0 {
 		spfDomain = s.sender[at+1:]
@@ -258,7 +246,7 @@ func (s *deliverySession) Data(message io.Reader) error {
 		dropped := field.name == "return-path"
 		if field.name == "authentication-results" {
 			identifier, _, err := authres.Parse(field.value)
-			dropped = err != nil || strings.EqualFold(identifier, s.connection.Server().Domain)
+			dropped = err != nil || strings.EqualFold(identifier, s.hostname)
 		}
 		if !dropped {
 			keptFields.Write(field.bytes)
@@ -305,7 +293,7 @@ func (s *deliverySession) Data(message io.Reader) error {
 			mailboxName = "Junk"
 			dmarcReport.Value = authres.ResultFail
 		case policy == dmarc.PolicyReject:
-			return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message fails DMARC, and the policy of its From domain asks to reject it."}
+			return &reply{550, "5.7.1 The message fails DMARC, and the policy of its From domain asks to reject it."}
 		default:
 			dmarcReport.Value = authres.ResultFail
 		}
@@ -313,16 +301,16 @@ func (s *deliverySession) Data(message io.Reader) error {
 		dmarcReport.Value = authres.ResultPermError
 	}
 	if verdictOpen {
-		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 7, 1}, Message: "A DNS lookup failed temporarily, so the DMARC verdict for the message is still open."}
+		return &reply{451, "4.7.1 A DNS lookup failed temporarily, so the DMARC verdict for the message is still open."}
 	}
 	results = append(results, dmarcReport)
 
-	state, _ := s.connection.TLSConnectionState()
+	state := s.connection.tlsState
 	target, err := s.store.mailbox(mailboxName)
 	if err == nil {
 		_, err = target.deliver(io.MultiReader(strings.NewReader("Return-Path: <"+s.sender+">\r\n"+s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
-			helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-			authres.Format(s.connection.Server().Domain, results))), &keptFields, bytes.NewReader(afterHeader)))
+			helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
+			authres.Format(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)))
 	}
 	if err != nil {
 		log.Print(err)
@@ -331,15 +319,11 @@ func (s *deliverySession) Data(message io.Reader) error {
 	return nil
 }
 
-var storeFailure = &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
+var storeFailure = &reply{451, "4.3.0 The server failed to store the message."}
 
-func (s *deliverySession) Reset() {
+func (s *deliverySession) reset() {
 	s.sender = ""
 	s.deliveredTo = ""
-}
-
-func (s *deliverySession) Logout() error {
-	return nil
 }
 
 func main() {
@@ -368,16 +352,17 @@ func main() {
 	dkimKeyFile := flag.String("dkim-key", "", "file that holds the DKIM private key, RSA or Ed25519, as PKCS #8 in PEM")
 	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
-	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
+	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes of the largest message to accept")
 	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
+	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	receiving := &backend{store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver,
+	receiving := &backend{hostname: *hostname, store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver,
 		blocklists: strings.FieldsFunc(*blocklists, func(character rune) bool { return character == ',' || character == ' ' })}
 	if _, err := receiving.store.mailbox("INBOX"); err != nil {
 		log.Fatal(err)
@@ -421,7 +406,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	submitting := &submission{account: account, recipients: receiving.recipients,
+	submitting := &submission{recipients: receiving.recipients,
 		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: queue}
 	// go-msgauth signs with an RSA or Ed25519 key and returns an error for a key of another type.
 	trial, err := dkim.NewSigner(submitting.signing)
@@ -429,19 +414,19 @@ func main() {
 		log.Fatal(err)
 	}
 	trial.Close()
-	server := smtp.NewServer(receiving)
-	server.Addr = *listen
-	submissionServer := smtp.NewServer(submitting)
-	submissionServer.Addr = *submissionListen
-	for _, configured := range []*smtp.Server{server, submissionServer} {
-		configured.Domain = *hostname
-		configured.MaxMessageBytes = *messageBytes
-		configured.MaxRecipients = *recipientLimit
-		configured.ReadTimeout = *timeout
-		configured.WriteTimeout = *timeout
-		configured.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	encryption := &tls.Config{Certificates: []tls.Certificate{certificate}}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		log.Fatal(err)
 	}
-	go func() { log.Fatal(submissionServer.ListenAndServeTLS()) }()
+	submissionListener, err := tls.Listen("tcp", *submissionListen, encryption)
+	if err != nil {
+		log.Fatal(err)
+	}
+	serving := server{hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
+	submissionServing := serving
+	submissionServing.account, submissionServing.newSession = &account, submitting.newSession
+	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
 	go func() {
 		for {
 			var timer <-chan time.Time
@@ -454,5 +439,5 @@ func main() {
 			}
 		}
 	}()
-	log.Fatal(server.ListenAndServe())
+	log.Fatal(serving.serve(listener))
 }
