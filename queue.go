@@ -272,6 +272,6 @@ func (q *queue) deliverNotice(name string, queued envelope) error {
 	if err != nil {
 		return err
 	}
-	_, err = inbox.deliver(strings.NewReader(notice + "The message's header follows.\r\n\r\n" + string(content[:len(content)-len(afterHeader)])))
+	_, err = inbox.deliver(strings.NewReader(notice+"The message's header follows.\r\n\r\n"+string(content[:len(content)-len(afterHeader)])), nil, time.Now())
 	return err
 }

@@ -268,7 +268,7 @@ func (s *deliverySession) data(content []byte) *reply {
 	if err == nil {
 		_, err = target.deliver(io.MultiReader(strings.NewReader("Return-Path: <"+s.sender+">\r\n"+s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
 			helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-			formatAuthenticationResults(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)))
+			formatAuthenticationResults(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)), nil, time.Now())
 	}
 	if err != nil {
 		log.Print(err)

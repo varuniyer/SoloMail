@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,25 +39,36 @@ func (s *store) mailbox(name string) (*mailbox, error) {
 }
 
 // A mailbox is a directory that holds one file per message, named by the message's UID in decimal,
-// and a state file. The mutex admits one UID reservation at a time.
+// and a state file. The state is the state file's content, and the mutex guards both.
 type mailbox struct {
 	directory string
 	mutex     sync.Mutex
+	state     mailboxState
 }
 
-// A mailboxState is the content of a mailbox's state file: the UIDVALIDITY that IMAP reports for
-// the mailbox and the UID that its next message takes.
+// A storedMessage is what a mailbox's state holds of one message: its UID, its IMAP flags, the time that
+// IMAP reports as its internal date, and the size of its file in bytes.
+type storedMessage struct {
+	UID          uint32
+	Flags        []string
+	InternalDate time.Time
+	Size         int64
+}
+
+// A mailboxState holds the UIDVALIDITY that IMAP reports for the mailbox, the UID that its next
+// message takes, and its messages in the order of their UIDs.
 type mailboxState struct {
 	UIDValidity uint32
 	NextUID     uint32
+	Messages    []storedMessage
 }
 
 // temporaryPrefix begins the name of a file that a rename has yet to give its lasting name.
 const temporaryPrefix = ".temporary-"
 
 // openMailbox creates the directory and its state file where either is missing. A new mailbox takes
-// the time of its creation, in seconds, as its UIDVALIDITY. A temporary file that an earlier
-// process left behind goes, because the store opens a mailbox before it writes to it.
+// the time of its creation, in seconds, as its UIDVALIDITY. The state keeps the messages whose
+// files the directory holds and gains each other file, with the file's modification time as its date.
 func openMailbox(directory string) (*mailbox, error) {
 	opened := &mailbox{directory: directory}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -65,18 +78,45 @@ func openMailbox(directory string) (*mailbox, error) {
 	if err != nil {
 		return nil, err
 	}
+	content, err := os.ReadFile(opened.statePath())
+	if errors.Is(err, fs.ErrNotExist) {
+		opened.state, err = mailboxState{UIDValidity: uint32(time.Now().Unix()), NextUID: 1}, nil
+	} else if err == nil {
+		err = json.Unmarshal(content, &opened.state)
+	}
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]storedMessage{}
+	for _, stored := range opened.state.Messages {
+		listed[strconv.FormatUint(uint64(stored.UID), 10)] = stored
+	}
+	opened.state.Messages = nil
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), temporaryPrefix) {
+		stored, found := listed[entry.Name()]
+		uid, err := strconv.ParseUint(entry.Name(), 10, 32)
+		switch {
+		// A temporary file is what an earlier process left of an unfinished delivery.
+		case strings.HasPrefix(entry.Name(), temporaryPrefix):
 			if err := os.Remove(filepath.Join(directory, entry.Name())); err != nil {
 				return nil, err
 			}
+			continue
+		case found:
+		case err == nil && strconv.FormatUint(uid, 10) == entry.Name() && uid > 0:
+			info, err := entry.Info()
+			if err != nil {
+				return nil, err
+			}
+			stored = storedMessage{UID: uint32(uid), InternalDate: info.ModTime(), Size: info.Size()}
+		default:
+			continue
 		}
+		opened.state.Messages = append(opened.state.Messages, stored)
+		opened.state.NextUID = max(opened.state.NextUID, stored.UID+1)
 	}
-	_, err = opened.loadState()
-	if errors.Is(err, fs.ErrNotExist) {
-		err = opened.saveState(mailboxState{UIDValidity: uint32(time.Now().Unix()), NextUID: 1})
-	}
-	return opened, err
+	slices.SortFunc(opened.state.Messages, func(first, second storedMessage) int { return cmp.Compare(first.UID, second.UID) })
+	return opened, opened.saveState()
 }
 
 func (m *mailbox) statePath() string {
@@ -88,17 +128,8 @@ func (m *mailbox) messagePath(uid uint32) string {
 	return filepath.Join(m.directory, strconv.FormatUint(uint64(uid), 10))
 }
 
-func (m *mailbox) loadState() (mailboxState, error) {
-	var state mailboxState
-	content, err := os.ReadFile(m.statePath())
-	if err != nil {
-		return state, err
-	}
-	return state, json.Unmarshal(content, &state)
-}
-
-func (m *mailbox) saveState(state mailboxState) error {
-	return saveJSON(m.statePath(), state)
+func (m *mailbox) saveState() error {
+	return saveJSON(m.statePath(), m.state)
 }
 
 // saveJSON replaces the file with the value's JSON through a rename and returns once the disk holds
@@ -122,31 +153,35 @@ func saveJSON(path string, value any) error {
 	return syncDirectory(filepath.Dir(path))
 }
 
-// deliver stores the message as a new file and returns its UID once the disk holds the file under
-// that name. It reserves the UID in the state file before the file takes its name, so a delivery
-// that stops between the two steps leaves a UID that stays unused.
-func (m *mailbox) deliver(message io.Reader) (uint32, error) {
+// deliver stores the content as a new message with the flags and the internal date, and returns
+// its UID once the disk holds the file under that name. The state file gains the message before
+// the file takes its name, so a delivery that stops between the two steps leaves a UID that stays unused.
+func (m *mailbox) deliver(content io.Reader, flags []string, internalDate time.Time) (uint32, error) {
 	temporary, err := os.CreateTemp(m.directory, temporaryPrefix)
 	if err != nil {
 		return 0, err
 	}
 	// The removal finds nothing once the rename below has given the file its UID.
 	defer os.Remove(temporary.Name())
-	if err := writeAndSync(temporary, message); err != nil {
+	if err := writeAndSync(temporary, content); err != nil {
+		return 0, err
+	}
+	info, err := os.Stat(temporary.Name())
+	if err != nil {
 		return 0, err
 	}
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	state, err := m.loadState()
+	uid := m.state.NextUID
+	m.state.NextUID++
+	m.state.Messages = append(m.state.Messages, storedMessage{uid, flags, internalDate, info.Size()})
+	err = m.saveState()
+	if err == nil {
+		err = os.Rename(temporary.Name(), m.messagePath(uid))
+	}
 	if err != nil {
-		return 0, err
-	}
-	uid := state.NextUID
-	state.NextUID++
-	if err := m.saveState(state); err != nil {
-		return 0, err
-	}
-	if err := os.Rename(temporary.Name(), m.messagePath(uid)); err != nil {
+		// The next opening drops what the state file may hold of this message.
+		m.state.Messages = m.state.Messages[:len(m.state.Messages)-1]
 		return 0, err
 	}
 	return uid, syncDirectory(m.directory)
