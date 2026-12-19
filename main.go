@@ -24,7 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"blitiri.com.ar/go/spf"
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 	"golang.org/x/net/publicsuffix"
@@ -37,7 +36,7 @@ const lookupTime = 20 * time.Second
 // blocklisted tells whether a DNS blocklist zone (RFC 5782) lists the peer: the zone answers the
 // peer's reversed address with an address in 127.0.0.0/8. An answer in 127.255.255.0/24 reports
 // the zone operator's refusal of the query, and it counts like a failed lookup as no listing.
-func blocklisted(lookups context.Context, resolver spf.DNSResolver, blocklists []string, peer net.IP) bool {
+func blocklisted(lookups context.Context, resolver resolver, blocklists []string, peer net.IP) bool {
 	reversed := ""
 	if ipv4 := peer.To4(); ipv4 != nil {
 		reversed = fmt.Sprintf("%d.%d.%d.%d", ipv4[3], ipv4[2], ipv4[1], ipv4[0])
@@ -71,7 +70,7 @@ type backend struct {
 	hostname   string
 	store      *store
 	recipients map[string]bool
-	resolver   spf.DNSResolver
+	resolver   resolver
 	blocklists []string
 }
 
@@ -207,12 +206,14 @@ func (s *deliverySession) data(content []byte) *reply {
 	lookupTXT := func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) }
 	helo := hostCharacters(s.connection.helo)
 	spfDomain := s.connection.helo
-	spfResult, _ := spf.CheckHostWithSender(s.connection.peer.IP, s.connection.helo, s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
-	results := []authenticationResult{{"spf", string(spfResult), []authenticationProperty{{"smtp.helo", helo}}}}
-	if at := strings.LastIndex(s.sender, "@"); at >= 0 {
+	spfProperty := authenticationProperty{"smtp.helo", helo}
+	at := strings.LastIndex(s.sender, "@")
+	if at >= 0 {
 		spfDomain = s.sender[at+1:]
-		results[0].properties[0] = authenticationProperty{"smtp.mailfrom", hostCharacters(spfDomain)}
+		spfProperty = authenticationProperty{"smtp.mailfrom", hostCharacters(spfDomain)}
 	}
+	spfResult := checkSPF(lookups, s.resolver, s.connection.peer.IP, s.connection.helo, s.sender[:max(at, 0)], spfDomain)
+	results := []authenticationResult{{"spf", spfResult, []authenticationProperty{spfProperty}}}
 	// go-msgauth verifies the first ten signatures, which bounds the work that one message asks for.
 	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(content), &dkim.VerifyOptions{
 		LookupTXT:        lookupTXT,
@@ -268,8 +269,8 @@ func (s *deliverySession) data(content []byte) *reply {
 			policy = record.SubdomainPolicy
 		}
 		spfAligned := aligned(spfDomain, fromDomain, record.SPFAlignment)
-		passes := spfAligned && spfResult == spf.Pass
-		alignedCheckFailedTemporarily := spfAligned && spfResult == spf.TempError
+		passes := spfAligned && spfResult == "pass"
+		alignedCheckFailedTemporarily := spfAligned && spfResult == "temperror"
 		for _, verification := range verifications {
 			if aligned(verification.Domain, fromDomain, record.DKIMAlignment) {
 				passes = passes || verification.Err == nil

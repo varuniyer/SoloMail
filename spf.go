@@ -1,0 +1,356 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// A resolver answers the DNS lookups of imaild's checks, as *net.Resolver does.
+type resolver interface {
+	LookupTXT(lookups context.Context, name string) ([]string, error)
+	LookupMX(lookups context.Context, name string) ([]*net.MX, error)
+	LookupIPAddr(lookups context.Context, name string) ([]net.IPAddr, error)
+	LookupAddr(lookups context.Context, address string) ([]string, error)
+}
+
+// notFound tells whether the error of a lookup reports an empty answer or a name that DNS lacks.
+func notFound(err error) bool {
+	var failure *net.DNSError
+	return errors.As(err, &failure) && failure.IsNotFound
+}
+
+// An spfCheck is one run of RFC 7208's check_host for a peer's address, a HELO name, and a
+// sender's local part and domain. Its queryingTerms count the terms that query DNS, and its voids
+// count the lookups that came back empty, both of which section 4.6.4 limits.
+type spfCheck struct {
+	lookups       context.Context
+	resolver      resolver
+	peer          netip.Addr
+	helo          string
+	localPart     string
+	senderDomain  string
+	queryingTerms int
+	voids         int
+}
+
+// checkSPF returns the SPF result for the peer's address and the sender's local part and domain:
+// "none", "neutral", "pass", "fail", "softfail", "temperror", or "permerror". The postmaster stands
+// for an empty local part, and the caller passes the HELO name as the domain of an empty sender (section 4.3).
+func checkSPF(lookups context.Context, resolver resolver, peer net.IP, helo, localPart, senderDomain string) string {
+	check := &spfCheck{lookups: lookups, resolver: resolver, helo: helo, localPart: localPart, senderDomain: senderDomain}
+	check.peer, _ = netip.AddrFromSlice(peer)
+	check.peer = check.peer.Unmap()
+	if localPart == "" {
+		check.localPart = "postmaster"
+	}
+	return check.checkHost(senderDomain)
+}
+
+// macroExpand and macroString are the patterns of a macro in braces and of a macro-string (section 7.1).
+const (
+	macroExpand = `%\{[slodiphv](?:[0-9]*[1-9][0-9]*)?r?[-.+,/_=]*\}`
+	macroString = `(?:[!-$&-~]|%[%_-]|` + macroExpand + `)*`
+)
+
+var (
+	// spfDirective matches a mechanism with its qualifier, its colon and argument, and its prefix lengths with their slashes.
+	spfDirective = regexp.MustCompile(`^([-+~?]?)([A-Za-z][A-Za-z0-9._-]*)(:.*?)?(/[0-9]+)?(//[0-9]+)?$`)
+	spfModifier  = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9._-]*)=(.*)$`)
+	// spfDomainSpec matches a domain-spec, which ends with a macro or with a top label that holds a letter or a hyphen.
+	spfDomainSpec = regexp.MustCompile(`(?i)^` + macroString + `(?:\.(?:[a-z0-9]+-[a-z0-9-]*[a-z0-9]|[a-z0-9]*[a-z][a-z0-9]*)\.?|` + macroExpand + `)$`)
+	spfMacro      = regexp.MustCompile(`(?i)%(?:[%_-]|\{([slodiphv])([0-9]*)(r?)([-.+,/_=]*)\})`)
+)
+
+// An spfTerm is a mechanism or the redirect modifier of a record: the result of its qualifier, its
+// name in lower case, its domain-spec, the network of ip4 and ip6, and the prefix lengths of a and mx.
+type spfTerm struct {
+	result     string
+	mechanism  string
+	domainSpec string
+	network    netip.Prefix
+	bits4      int
+	bits6      int
+}
+
+// parseSPF returns the terms of the record after "v=spf1" in the order of their evaluation, which
+// puts the redirect modifier last, and false for a record with a syntax error (section 4.6).
+func parseSPF(record string) ([]spfTerm, bool) {
+	var terms, redirect []spfTerm
+	explained := false
+	for _, text := range strings.Split(record, " ")[1:] {
+		if text == "" {
+			continue
+		}
+		if modifier := spfModifier.FindStringSubmatch(text); modifier != nil {
+			name := strings.ToLower(modifier[1])
+			switch {
+			case name != "redirect" && name != "exp":
+				if !regexp.MustCompile(`(?i)^` + macroString + `$`).MatchString(modifier[2]) {
+					return nil, false
+				}
+			case !spfDomainSpec.MatchString(modifier[2]) || name == "redirect" && redirect != nil || name == "exp" && explained:
+				return nil, false
+			case name == "redirect":
+				redirect = []spfTerm{{mechanism: "redirect", domainSpec: modifier[2]}}
+			default:
+				explained = true
+			}
+			continue
+		}
+		directive := spfDirective.FindStringSubmatch(text)
+		if directive == nil {
+			return nil, false
+		}
+		// bits returns the prefix length after the slashes, which is the limit where the term leaves it out.
+		bits := func(length string, slashes, limit int) (int, bool) {
+			if length == "" {
+				return limit, true
+			}
+			number, err := strconv.Atoi(length[slashes:])
+			return number, err == nil && number <= limit && strconv.Itoa(number) == length[slashes:]
+		}
+		term := spfTerm{result: map[string]string{"": "pass", "+": "pass", "-": "fail", "~": "softfail", "?": "neutral"}[directive[1]], mechanism: strings.ToLower(directive[2]), domainSpec: "%{d}"}
+		argued, has4, has6 := directive[3] != "", directive[4] != "", directive[5] != ""
+		// The one prefix length of ip6 stands where a and mx have their IPv4 length.
+		family, limit := netip.Addr.Is4, 32
+		if term.mechanism == "ip6" {
+			family, limit = netip.Addr.Is6, 128
+		}
+		var valid4, valid6 bool
+		term.bits4, valid4 = bits(directive[4], 1, limit)
+		term.bits6, valid6 = bits(directive[5], 2, 128)
+		if argued && strings.HasPrefix(term.mechanism, "ip") {
+			address, err := netip.ParseAddr(directive[3][1:])
+			if err != nil || !family(address) || !valid4 || has6 || address.Zone() != "" {
+				return nil, false
+			}
+			term.network = netip.PrefixFrom(address, term.bits4).Masked()
+		} else if argued {
+			term.domainSpec = directive[3][1:]
+		}
+		switch term.mechanism {
+		case "all":
+			if argued || has4 || has6 {
+				return nil, false
+			}
+		case "include", "exists":
+			if !argued || has4 || has6 || !spfDomainSpec.MatchString(term.domainSpec) {
+				return nil, false
+			}
+		case "ptr":
+			if has4 || has6 || !spfDomainSpec.MatchString(term.domainSpec) {
+				return nil, false
+			}
+		case "a", "mx":
+			if !valid4 || !valid6 || !spfDomainSpec.MatchString(term.domainSpec) {
+				return nil, false
+			}
+		case "ip4", "ip6":
+			if !argued {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		terms = append(terms, term)
+	}
+	return append(terms, redirect...), true
+}
+
+// validatedNames returns those of the first ten names of the peer's address in DNS that have the
+// address in turn (section 5.5), without their last dot.
+func (c *spfCheck) validatedNames() []string {
+	names, _ := c.resolver.LookupAddr(c.lookups, c.peer.String())
+	var validated []string
+	for _, name := range names[:min(len(names), 10)] {
+		addresses, _ := c.resolver.LookupIPAddr(c.lookups, name)
+		if c.among(addresses, 32, 128) {
+			validated = append(validated, strings.TrimSuffix(name, "."))
+		}
+	}
+	return validated
+}
+
+// among tells whether one of the addresses shares the peer's address family and its first bits,
+// bits4 of them for IPv4 and bits6 for IPv6.
+func (c *spfCheck) among(addresses []net.IPAddr, bits4, bits6 int) bool {
+	return slices.ContainsFunc(addresses, func(candidate net.IPAddr) bool {
+		address, _ := netip.AddrFromSlice(candidate.IP)
+		address = address.Unmap()
+		bits := bits6
+		if address.Is4() {
+			bits = bits4
+		}
+		return address.Is4() == c.peer.Is4() && netip.PrefixFrom(address, bits).Masked().Contains(c.peer)
+	})
+}
+
+// expand returns the domain-spec with each macro replaced for the domain that the check has
+// reached (section 7.3), and without the labels at its left that make it longer than 253 characters.
+func (c *spfCheck) expand(domainSpec, domain string) string {
+	expanded := spfMacro.ReplaceAllStringFunc(domainSpec, func(macro string) string {
+		parts := spfMacro.FindStringSubmatch(macro)
+		var value string
+		switch strings.ToLower(parts[1]) {
+		case "":
+			return map[string]string{"%%": "%", "%_": " ", "%-": "%20"}[macro]
+		case "s":
+			value = c.localPart + "@" + c.senderDomain
+		case "l":
+			value = c.localPart
+		case "o":
+			value = c.senderDomain
+		case "d":
+			value = domain
+		case "i":
+			value = c.peer.String()
+			if c.peer.Is6() {
+				value = strings.Join(strings.Split(fmt.Sprintf("%x", c.peer.As16()), ""), ".")
+			}
+		case "p":
+			// The domain itself comes first among the validated names, then a name under it, then any name (section 7.3).
+			value = "unknown"
+			names := c.validatedNames()
+			for _, suffix := range []string{"", "." + domain} {
+				if index := slices.IndexFunc(names, func(name string) bool { return strings.HasSuffix(strings.ToLower(name), strings.ToLower(suffix)) }); index >= 0 {
+					value = names[index]
+				}
+			}
+			if index := slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, domain) }); index >= 0 {
+				value = names[index]
+			}
+		case "h":
+			value = c.helo
+		case "v":
+			value = "in-addr"
+			if c.peer.Is6() {
+				value = "ip6"
+			}
+		}
+		delimiters := parts[4]
+		if delimiters == "" {
+			delimiters = "."
+		}
+		labels := regexp.MustCompile("["+strings.ReplaceAll(regexp.QuoteMeta(delimiters), "-", `\-`)+"]").Split(value, -1)
+		if parts[3] != "" {
+			slices.Reverse(labels)
+		}
+		if kept, err := strconv.Atoi(parts[2]); err == nil && kept < len(labels) {
+			labels = labels[len(labels)-kept:]
+		}
+		value = strings.Join(labels, ".")
+		if parts[1] == strings.ToUpper(parts[1]) {
+			value = strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
+		}
+		return value
+	})
+	for len(expanded) > 253 && strings.Contains(expanded, ".") {
+		_, expanded, _ = strings.Cut(expanded, ".")
+	}
+	return expanded
+}
+
+// checkHost returns the SPF result of the check's peer and sender under the domain's record.
+func (c *spfCheck) checkHost(domain string) string {
+	domain = strings.TrimSuffix(domain, ".")
+	if len(domain) > 253 || !regexp.MustCompile(`^(?:[^.]{1,63}\.)+[^.]{1,63}$`).MatchString(domain) {
+		return "none"
+	}
+	texts, err := c.resolver.LookupTXT(c.lookups, domain)
+	if err != nil && !notFound(err) {
+		return "temperror"
+	}
+	records := slices.DeleteFunc(texts, func(text string) bool {
+		return !strings.EqualFold(strings.SplitN(text, " ", 2)[0], "v=spf1")
+	})
+	if len(records) == 0 {
+		return "none"
+	}
+	terms, wellFormed := parseSPF(records[0])
+	if len(records) > 1 || !wellFormed {
+		return "permerror"
+	}
+	// ends tells whether a lookup of a term ends the check, with the result that it then has: a
+	// failed lookup, or one more empty answer than the check may get.
+	ends := func(err error, answers int) (string, bool) {
+		if err != nil && !notFound(err) {
+			return "temperror", true
+		}
+		if answers == 0 {
+			c.voids++
+		}
+		return "permerror", c.voids > 2
+	}
+	for _, term := range terms {
+		target := c.expand(term.domainSpec, domain)
+		matches := false
+		switch term.mechanism {
+		case "all":
+			matches = true
+		case "ip4", "ip6":
+			matches = term.network.Contains(c.peer)
+		default:
+			if c.queryingTerms++; c.queryingTerms > 10 {
+				return "permerror"
+			}
+		}
+		switch term.mechanism {
+		case "include":
+			switch c.checkHost(target) {
+			case "pass":
+				matches = true
+			case "temperror":
+				return "temperror"
+			case "permerror", "none":
+				return "permerror"
+			}
+		case "redirect":
+			if result := c.checkHost(target); result != "none" {
+				return result
+			}
+			return "permerror"
+		case "a", "exists":
+			addresses, err := c.resolver.LookupIPAddr(c.lookups, target)
+			if result, ended := ends(err, len(addresses)); ended {
+				return result
+			}
+			// exists asks for an A record alone, whatever the peer's address family (section 5.7).
+			if term.mechanism == "exists" {
+				matches = slices.ContainsFunc(addresses, func(address net.IPAddr) bool { return address.IP.To4() != nil })
+			} else {
+				matches = c.among(addresses, term.bits4, term.bits6)
+			}
+		case "mx":
+			exchanges, err := c.resolver.LookupMX(c.lookups, target)
+			if result, ended := ends(err, len(exchanges)); ended {
+				return result
+			}
+			if len(exchanges) > 10 {
+				return "permerror"
+			}
+			for _, exchange := range exchanges {
+				addresses, err := c.resolver.LookupIPAddr(c.lookups, exchange.Host)
+				if err != nil && !notFound(err) {
+					return "temperror"
+				}
+				matches = matches || c.among(addresses, term.bits4, term.bits6)
+			}
+		case "ptr":
+			matches = slices.ContainsFunc(c.validatedNames(), func(name string) bool {
+				return strings.HasSuffix(strings.ToLower("."+name), strings.ToLower("."+strings.TrimSuffix(target, ".")))
+			})
+		}
+		if matches {
+			return term.result
+		}
+	}
+	return "neutral"
+}
