@@ -1,7 +1,13 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"net"
 	client "net/smtp"
 	"net/textproto"
@@ -10,13 +16,15 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-smtp"
 )
 
 // start serves a new data directory on a loopback port, for the address me@example.org and the
-// domain example.net, and returns the listener's address and the mailbox.
-func start(t *testing.T) (string, *mailbox) {
+// domain example.net, with a certificate made for the listener's IP address. It returns the
+// listener's address, the mailbox, and a pool that holds the certificate.
+func start(t *testing.T) (string, *mailbox, *x509.CertPool) {
 	opened, err := openMailbox(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -25,21 +33,46 @@ func start(t *testing.T) (string, *mailbox) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{listener.Addr().(*net.TCPAddr).IP},
+	}
+	encoded, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := x509.ParseCertificate(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := x509.NewCertPool()
+	trusted.AddCert(certificate)
 	serving := smtp.NewServer(&backend{mailbox: opened, recipients: map[string]bool{"me@example.org": true, "example.net": true}})
+	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
-	return listener.Addr().String(), opened
+	return listener.Addr().String(), opened, trusted
 }
 
-// send offers the server one message for the recipients and returns the code of the first reply
-// that refuses a step, or 250 once the server has answered the message's last line.
-func send(t *testing.T, address string, recipients []string, message string) int {
+func connect(t *testing.T, address string) *client.Client {
 	connection, err := client.Dial(address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.Close()
-	err = connection.Mail("sender@example.com")
+	t.Cleanup(func() { connection.Close() })
+	return connection
+}
+
+// send offers the server one message for the recipients and returns the code of the first reply
+// that refuses a step, or 250 once the server has answered the message's last line.
+func send(t *testing.T, connection *client.Client, recipients []string, message string) int {
+	err := connection.Mail("sender@example.com")
 	for _, recipient := range recipients {
 		if err == nil {
 			err = connection.Rcpt(recipient)
@@ -85,10 +118,10 @@ func storedUIDs(t *testing.T, stored *mailbox) []uint32 {
 }
 
 func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
-	address, opened := start(t)
+	address, opened, _ := start(t)
 	for index, recipients := range [][]string{{"me@example.org"}, {"anyone@example.net"}, {"ME@Example.Org", "other@EXAMPLE.net"}} {
 		message := "Subject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
-		if code := send(t, address, recipients, message); code != 250 {
+		if code := send(t, connect(t, address), recipients, message); code != 250 {
 			t.Fatalf("the server answered %d for %v", code, recipients)
 		}
 		uids := storedUIDs(t, opened)
@@ -103,13 +136,34 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 }
 
 func TestOtherRecipientsAreRefused(t *testing.T) {
-	address, opened := start(t)
+	address, opened, _ := start(t)
 	for _, recipients := range [][]string{{"other@example.org"}, {"me@example.com"}, {"me@sub.example.net"}, {"postmaster"}, {"me@example.org", "me@example.com"}} {
-		if code := send(t, address, recipients, "Subject: refused\r\n\r\n"); code != 550 {
+		if code := send(t, connect(t, address), recipients, "Subject: refused\r\n\r\n"); code != 550 {
 			t.Errorf("the server answered %d for %v", code, recipients)
 		}
 	}
 	if uids := storedUIDs(t, opened); len(uids) != 0 {
+		t.Errorf("the mailbox holds the UIDs %v", uids)
+	}
+}
+
+func TestSTARTTLSCarriesAMessage(t *testing.T) {
+	address, opened, trusted := start(t)
+	connection := connect(t, address)
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := connection.StartTLS(&tls.Config{RootCAs: trusted, ServerName: host}); err != nil {
+		t.Fatal(err)
+	}
+	if _, encrypted := connection.TLSConnectionState(); !encrypted {
+		t.Fatal("the connection stayed in plain text after STARTTLS")
+	}
+	if code := send(t, connection, []string{"me@example.org"}, "Subject: encrypted\r\n\r\n"); code != 250 {
+		t.Fatalf("the server answered %d over TLS", code)
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 1 {
 		t.Errorf("the mailbox holds the UIDs %v", uids)
 	}
 }

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"flag"
 	"io"
@@ -64,12 +65,18 @@ func main() {
 	data := flag.String("data", "", "directory that holds the mailboxes")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
+	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
+	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" {
+	if *data == "" || *hostname == "" || *recipients == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
 	opened, err := openMailbox(filepath.Join(*data, "INBOX"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -80,5 +87,6 @@ func main() {
 	server := smtp.NewServer(receiving)
 	server.Addr = *listen
 	server.Domain = *hostname
+	server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
 	log.Fatal(server.ListenAndServe())
 }
