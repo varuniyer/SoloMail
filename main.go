@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +19,7 @@ import (
 
 	"blitiri.com.ar/go/spf"
 	"github.com/emersion/go-msgauth/authres"
+	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-smtp"
 )
 
@@ -74,8 +77,9 @@ func hostCharacters(name string) string {
 }
 
 // Data answers after the mailbox holds the message under its Delivered-To headers, a Received
-// header, and an Authentication-Results header that reports the SPF check of the MAIL FROM domain,
-// or of the HELO name under an empty MAIL FROM. It passes on go-smtp's own refusal of a message.
+// header, and an Authentication-Results header. That header reports the SPF check of the MAIL FROM
+// domain, or of the HELO name under an empty MAIL FROM, and the check of each DKIM signature,
+// or a DKIM permerror for a header that go-msgauth fails to read.
 func (s *session) Data(message io.Reader) error {
 	content, err := io.ReadAll(message)
 	if err != nil {
@@ -92,10 +96,33 @@ func (s *session) Data(message io.Reader) error {
 	} else {
 		spfReport.Helo = helo
 	}
+	results := []authres.Result{spfReport}
+	// go-msgauth verifies the first ten signatures, which bounds the work that one message asks for.
+	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(content), &dkim.VerifyOptions{
+		LookupTXT:        func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) },
+		MaxVerifications: 10,
+	})
+	if err != nil && !errors.Is(err, dkim.ErrTooManySignatures) {
+		results = append(results, &authres.DKIMResult{Value: authres.ResultPermError})
+	} else if len(verifications) == 0 {
+		results = append(results, &authres.DKIMResult{Value: authres.ResultNone})
+	}
+	for _, verification := range verifications {
+		report := &authres.DKIMResult{Value: authres.ResultFail, Domain: hostCharacters(verification.Domain)}
+		switch {
+		case verification.Err == nil:
+			report.Value = authres.ResultPass
+		case dkim.IsTempFail(verification.Err):
+			report.Value = authres.ResultTempError
+		case dkim.IsPermFail(verification.Err):
+			report.Value = authres.ResultPermError
+		}
+		results = append(results, report)
+	}
 	state, _ := s.connection.TLSConnectionState()
 	_, err = s.mailbox.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
 		helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-		authres.Format(s.connection.Server().Domain, []authres.Result{spfReport}), content)))
+		authres.Format(s.connection.Server().Domain, results), content)))
 	if err != nil {
 		log.Print(err)
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}

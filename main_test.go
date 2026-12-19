@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/big"
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-msgauth/authres"
+	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-smtp"
 )
 
@@ -161,6 +165,35 @@ func prepended(t *testing.T, stored *mailbox, uid uint32, message string) []stri
 		t.Fatalf("UID %d holds %q", uid, content)
 	}
 	return strings.Split(headers, "\r\n")
+}
+
+// reported parses the Authentication-Results header that ends the prepended lines, which must carry
+// the server's name, and returns its results.
+func reported(t *testing.T, headers []string) []authres.Result {
+	value, _ := strings.CutPrefix(headers[len(headers)-1], "Authentication-Results: ")
+	identifier, results, err := authres.Parse(value)
+	if err != nil || identifier != serverName {
+		t.Fatalf("the server reported %q, %v", value, err)
+	}
+	return results
+}
+
+// signingKey makes a DKIM key and returns it with the TXT record that publishes it.
+func signingKey(t *testing.T) (crypto.Signer, string) {
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return private, "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(public)
+}
+
+// signed returns the message under a DKIM signature of the key for the domain and the selector "selector".
+func signed(t *testing.T, key crypto.Signer, domain, message string) string {
+	var signature strings.Builder
+	if err := dkim.Sign(&signature, strings.NewReader(message), &dkim.SignOptions{Domain: domain, Selector: "selector", Signer: key}); err != nil {
+		t.Fatal(err)
+	}
+	return signature.String()
 }
 
 // storedUIDs lists the UIDs of the mailbox's messages in increasing order.
@@ -348,14 +381,46 @@ func TestSPFResultIsReported(t *testing.T) {
 		if code := send(t, connect(t, address, encryption, "helo.example"), checked.sender, []string{"me@example.org"}, message); code != 250 {
 			t.Fatalf("the server answered %d for the sender %q", code, checked.sender)
 		}
-		headers := prepended(t, opened, storedUIDs(t, opened)[index], message)
-		value, _ := strings.CutPrefix(headers[len(headers)-1], "Authentication-Results: ")
-		identifier, results, err := authres.Parse(value)
-		if err != nil || identifier != serverName || len(results) != 1 {
-			t.Fatalf("the sender %q got the header %q, %v", checked.sender, value, err)
-		}
+		results := reported(t, prepended(t, opened, storedUIDs(t, opened)[index], message))
 		if report, isSPF := results[0].(*authres.SPFResult); !isSPF || *report != checked.report {
 			t.Errorf("the sender %q got the result %+v", checked.sender, results[0])
+		}
+	}
+}
+
+func TestDKIMResultsAreReported(t *testing.T) {
+	key, record := signingKey(t)
+	address, opened, encryption := start(t, fakeResolver{
+		records: map[string][]string{"selector._domainkey.published.example": {record}},
+		failing: map[string]bool{"selector._domainkey.failing.example": true},
+	})
+	message := "From: someone@published.example\r\nSubject: signed\r\n\r\nThe signed body.\r\n"
+	for index, checked := range []struct {
+		message string
+		reports []authres.DKIMResult
+	}{
+		{signed(t, key, "published.example", message), []authres.DKIMResult{{Value: authres.ResultPass, Domain: "published.example"}}},
+		{strings.Replace(signed(t, key, "published.example", message), "signed body", "changed body", 1), []authres.DKIMResult{{Value: authres.ResultFail, Domain: "published.example"}}},
+		{signed(t, key, "unpublished.example", message), []authres.DKIMResult{{Value: authres.ResultPermError, Domain: "unpublished.example"}}},
+		{signed(t, key, "failing.example", message), []authres.DKIMResult{{Value: authres.ResultTempError, Domain: "failing.example"}}},
+		{signed(t, key, "unpublished.example", signed(t, key, "published.example", message)), []authres.DKIMResult{
+			{Value: authres.ResultPermError, Domain: "unpublished.example"},
+			{Value: authres.ResultPass, Domain: "published.example"},
+		}},
+		{message, []authres.DKIMResult{{Value: authres.ResultNone}}},
+		{"Subject: a header without its empty line\r\n", []authres.DKIMResult{{Value: authres.ResultPermError}}},
+	} {
+		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, checked.message); code != 250 {
+			t.Fatalf("the server answered %d for message %d", code, index)
+		}
+		var reports []authres.DKIMResult
+		for _, result := range reported(t, prepended(t, opened, storedUIDs(t, opened)[index], checked.message)) {
+			if report, isDKIM := result.(*authres.DKIMResult); isDKIM {
+				reports = append(reports, *report)
+			}
+		}
+		if !slices.Equal(reports, checked.reports) {
+			t.Errorf("message %d got the results %+v", index, reports)
 		}
 	}
 }
