@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"net"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +19,28 @@ func submit(t *testing.T, served *submissionServers, recipients []string, messag
 	if code := send(t, connectSubmission(t, served), "me@example.org", recipients, message); code != 250 {
 		t.Fatalf("the listener answered %d", code)
 	}
+}
+
+// notices returns each message of the queue's INBOX, parsed, with its body.
+func notices(t *testing.T, served *submissionServers) (headers []mail.Header, bodies []string) {
+	inbox := mailboxNamed(t, served.queue.store, "INBOX")
+	for _, uid := range storedUIDs(t, inbox) {
+		file, err := os.Open(inbox.messagePath(uid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		notice, err := mail.ReadMessage(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(notice.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers, bodies = append(headers, notice.Header), append(bodies, string(body))
+	}
+	return headers, bodies
 }
 
 func TestQueuedMessageReachesTheRelay(t *testing.T) {
@@ -54,6 +78,9 @@ func TestQueuedMessageReachesTheRelay(t *testing.T) {
 	}
 	if names := fileNames(t, served.queue.directory); len(names) != 0 {
 		t.Errorf("the queue holds %v after the relay's 250", names)
+	}
+	if headers, _ := notices(t, served); len(headers) != 0 {
+		t.Errorf("INBOX holds %d messages", len(headers))
 	}
 }
 
@@ -97,6 +124,9 @@ func TestRelayWithoutVerifiedTLSGetsNothing(t *testing.T) {
 		if names := fileNames(t, served.queue.directory); len(names) != 2 {
 			t.Errorf("with %s the queue holds %v", name, names)
 		}
+		if headers, _ := notices(t, served); len(headers) != 0 {
+			t.Errorf("with %s INBOX holds %d messages", name, len(headers))
+		}
 	}
 }
 
@@ -119,6 +149,100 @@ func TestTemporaryRefusalIsTriedAgain(t *testing.T) {
 		t.Errorf("after the wait a message waits %v, %v, the relay took %d messages, and the queue holds %v",
 			wait, waits, len(served.fakeRelay.messages), fileNames(t, served.queue.directory))
 	}
+	if headers, _ := notices(t, served); len(headers) != 0 {
+		t.Errorf("INBOX holds %d messages", len(headers))
+	}
+}
+
+func TestRefusedMessageEndsInANotice(t *testing.T) {
+	served := startSubmission(t)
+	served.fakeRelay.dataRefusals = []*smtp.SMTPError{{Code: 554, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The relay took this message for spam."}}
+	submit(t, served, []string{"someone@example.com", "other@example.com"}, "From: me@example.org\r\nSubject: refused by the relay\r\n\r\nA line of the body.\r\n")
+	if wait, waits := served.queue.sendDue(); waits {
+		t.Errorf("a message waits %v after the 554", wait)
+	}
+	if names := fileNames(t, served.queue.directory); len(names) != 0 || len(served.fakeRelay.messages) != 0 {
+		t.Errorf("the queue holds %v, and the relay took %d messages", names, len(served.fakeRelay.messages))
+	}
+	headers, bodies := notices(t, served)
+	if len(headers) != 1 {
+		t.Fatalf("INBOX holds %d messages", len(headers))
+	}
+	if to, from := headers[0].Get("To"), headers[0].Get("From"); to != "<me@example.org>" || !strings.Contains(from, "<MAILER-DAEMON@"+serverName+">") || headers[0].Get("Return-Path") != "<>" {
+		t.Errorf("the notice goes from %q to %q", from, to)
+	}
+	for _, part := range []string{"someone@example.com\r\n", "other@example.com\r\n", "The relay took this message for spam.", "554", "\r\nSubject: refused by the relay\r\n", "\r\nDKIM-Signature: ", "\r\nReceived: by " + serverName} {
+		if !strings.Contains(bodies[0], part) {
+			t.Errorf("the notice lacks %q in %q", part, bodies[0])
+		}
+	}
+	if strings.Contains(bodies[0], "A line of the body.") {
+		t.Errorf("the notice holds the message's body in %q", bodies[0])
+	}
+}
+
+func TestRefusedRecipientEndsInANotice(t *testing.T) {
+	served := startSubmission(t)
+	served.fakeRelay.recipientRefusals = map[string]*smtp.SMTPError{"gone@example.com": {Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "The relay knows no such user."}}
+	submit(t, served, []string{"kept@example.com", "gone@example.com"}, "From: me@example.org\r\nSubject: refused in part\r\n\r\n")
+	if wait, waits := served.queue.sendDue(); waits {
+		t.Errorf("a message waits %v after the 550", wait)
+	}
+	if len(served.fakeRelay.messages) != 1 || !slices.Equal(served.fakeRelay.messages[0].recipients, []string{"kept@example.com"}) {
+		t.Errorf("the relay took %+v", served.fakeRelay.messages)
+	}
+	if names := fileNames(t, served.queue.directory); len(names) != 0 {
+		t.Errorf("the queue holds %v", names)
+	}
+	_, bodies := notices(t, served)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "gone@example.com\r\n") || !strings.Contains(bodies[0], "550: The relay knows no such user.") || strings.Contains(bodies[0], "kept@example.com") {
+		t.Errorf("INBOX holds the notices %q", bodies)
+	}
+}
+
+func TestMessageExpiresAfterThreeDays(t *testing.T) {
+	served := startSubmission(t)
+	served.fakeRelay.recipientRefusals = map[string]*smtp.SMTPError{"slow@example.com": {Code: 451, EnhancedCode: smtp.EnhancedCode{4, 2, 1}, Message: "The relay asks to try this recipient later."}}
+	submit(t, served, []string{"kept@example.com", "slow@example.com"}, "From: me@example.org\r\nSubject: expired in part\r\n\r\n")
+	began := served.clock
+	var waited []time.Duration
+	for {
+		wait, waits := served.queue.sendDue()
+		if !waits {
+			break
+		}
+		if len(waited) == 100 {
+			t.Fatalf("the queue still waits after the waits %v", waited)
+		}
+		if headers, _ := notices(t, served); len(headers) != 0 || len(fileNames(t, served.queue.directory)) != 2 {
+			t.Fatalf("%v after the submission INBOX holds %d messages and the queue holds %v", served.clock.Sub(began), len(headers), fileNames(t, served.queue.directory))
+		}
+		waited = append(waited, wait)
+		served.clock = served.clock.Add(wait)
+	}
+	// Each wait is at least as long as the one before it, up to four hours, and the last one ends at three days.
+	for index, wait := range waited[:len(waited)-1] {
+		if index > 0 && wait < waited[index-1] || wait > 4*time.Hour {
+			t.Errorf("wait %d of %v took %v", index, waited, wait)
+		}
+	}
+	if waited[0] != 5*time.Minute || slices.Max(waited) != 4*time.Hour || served.clock.Sub(began) != 3*24*time.Hour {
+		t.Errorf("the attempts ended %v after the submission with the waits %v", served.clock.Sub(began), waited)
+	}
+	if len(served.fakeRelay.logins) != len(waited)+1 {
+		t.Errorf("the relay saw %d logins around %d waits", len(served.fakeRelay.logins), len(waited))
+	}
+	if len(served.fakeRelay.messages) != 1 || !slices.Equal(served.fakeRelay.messages[0].recipients, []string{"kept@example.com"}) {
+		t.Errorf("the relay took %+v", served.fakeRelay.messages)
+	}
+	_, bodies := notices(t, served)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "slow@example.com\r\n") || !strings.Contains(bodies[0], "for three days") ||
+		!strings.Contains(bodies[0], "451: The relay asks to try this recipient later.") || strings.Contains(bodies[0], "kept@example.com") {
+		t.Errorf("INBOX holds the notices %q", bodies)
+	}
+	if names := fileNames(t, served.queue.directory); len(names) != 0 {
+		t.Errorf("the queue holds %v", names)
+	}
 }
 
 func TestQueueResumesAfterARestart(t *testing.T) {
@@ -136,7 +260,7 @@ func TestQueueResumesAfterARestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reopened, err := openQueue(served.queue.directory, served.queue.relay, serverName)
+	reopened, err := openQueue(served.queue.directory, served.queue.relay, serverName, served.queue.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +274,31 @@ func TestQueueResumesAfterARestart(t *testing.T) {
 		t.Errorf("the relay took %+v", served.fakeRelay.messages)
 	}
 	if names := fileNames(t, reopened.directory); len(names) != 0 {
+		t.Errorf("the queue holds %v", names)
+	}
+}
+
+func TestSavedFailureEndsInANoticeWithoutTheRelay(t *testing.T) {
+	served := startSubmission(t)
+	// A process that stops after it saved the relay's answer leaves an envelope like this one.
+	if err := os.WriteFile(filepath.Join(served.queue.directory, "123.message"), []byte("Subject: answered before the restart\r\n\r\nA line of the body.\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveJSON(filepath.Join(served.queue.directory, "123.envelope"),
+		envelope{Sender: "me@example.org", Queued: served.clock, Failed: map[string]string{"gone@example.com": "The relay refused the message for this recipient: a saved reply"}}); err != nil {
+		t.Fatal(err)
+	}
+	if wait, waits := served.queue.sendDue(); waits {
+		t.Errorf("a message waits %v", wait)
+	}
+	if len(served.fakeRelay.logins) != 0 {
+		t.Errorf("the relay saw the logins %q", served.fakeRelay.logins)
+	}
+	_, bodies := notices(t, served)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "gone@example.com\r\nThe relay refused the message for this recipient: a saved reply\r\n") || !strings.Contains(bodies[0], "Subject: answered before the restart\r\n") {
+		t.Errorf("INBOX holds the notices %q", bodies)
+	}
+	if names := fileNames(t, served.queue.directory); len(names) != 0 {
 		t.Errorf("the queue holds %v", names)
 	}
 }

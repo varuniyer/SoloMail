@@ -413,7 +413,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n")}, *hostname)
+	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n")}, *hostname, receiving.store)
 	if err != nil {
 		log.Fatal(err)
 	}

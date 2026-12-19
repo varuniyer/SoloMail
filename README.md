@@ -34,9 +34,10 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 
 - imaild hands every queued message to one SMTP relay, the host and port that `-relay` names, for all of the message's recipients, the addresses that `-recipients` accepts among them. The relay is the one server that imaild sends mail to.
 - Each attempt connects through go-smtp's client with TLS from the first byte and verifies the relay's certificate against the system's roots and the host name in `-relay`. On that verified connection it logs in with `-relay-user` and the password in the file that `-relay-password` names.
-- A 2xx reply to the message ends the queue's work for each recipient that the relay took.
-- Every failure leaves the message queued for another attempt: a refusing reply, a failed connection, a failed TLS handshake, and a refused greeting or login. The waits between the attempts grow with the message's age, and the comment above `firstRetry` in queue.go gives the schedule.
-- imaild saves the envelope without the recipients that the relay took and removes the files of a message that waits for nobody. A process that stops between the relay's reply and the save keeps the message, and the next process offers it again.
+- A 2xx reply to the message ends the queue's work for each recipient that the relay took. A 5xx reply to MAIL or to the message is final for the whole message, and a 5xx reply to RCPT is final for that recipient.
+- Every other failure leaves the message queued for another attempt: a 4xx reply, a failed connection, a failed TLS handshake, and a refused greeting or login. The waits between the attempts grow with the message's age, and the comment above `firstRetry` in queue.go gives the schedule and the age of the last attempt.
+- When a message leaves the queue with a recipient that the relay refused or that the last attempt failed for, imaild delivers one plain text notice to INBOX. The notice names each such recipient with the relay's reply or the last attempt's error, and it carries the message's header.
+- imaild saves the relay's answers in the envelope first, then delivers the notice, and then removes the message's files. A process that stops between two of these steps keeps the message, and the next process repeats the step that was in progress.
 - At its start imaild offers every queued message to the relay.
 
 ## Running it
@@ -64,7 +65,7 @@ Each mailbox is a directory under the data directory. imaild creates `INBOX` at 
 
 A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox.
 
-The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds JSON: the MAIL FROM address, the RCPT addresses that the message still waits to reach, and the time of the submission. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
+The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds JSON: the MAIL FROM address, the RCPT addresses that the message still waits to reach, the time of the submission, and a sentence about each recipient that failed. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
 
 ## Builds and releases
 

@@ -32,12 +32,14 @@ const (
 )
 
 // A fakeRelay records each login as "user password" and each message that it takes. It answers
-// DATA with the next of its dataRefusals while one is left.
+// DATA with the next of its dataRefusals while one is left, and RCPT for an address in
+// recipientRefusals with that reply.
 type fakeRelay struct {
-	mutex        sync.Mutex
-	logins       []string
-	messages     []relayedMessage
-	dataRefusals []*smtp.SMTPError
+	mutex             sync.Mutex
+	logins            []string
+	messages          []relayedMessage
+	dataRefusals      []*smtp.SMTPError
+	recipientRefusals map[string]*smtp.SMTPError
 }
 
 type relayedMessage struct {
@@ -82,6 +84,9 @@ func (s *fakeRelaySession) Mail(sender string, _ *smtp.MailOptions) error {
 }
 
 func (s *fakeRelaySession) Rcpt(to string, _ *smtp.RcptOptions) error {
+	if refusal, refused := s.relay.recipientRefusals[to]; refused {
+		return refusal
+	}
 	s.message.recipients = append(s.message.recipients, to)
 	return nil
 }
@@ -110,8 +115,8 @@ func (s *fakeRelaySession) Logout() error {
 }
 
 // A submissionServers holds the submission listener's address, a client's TLS settings that trust
-// the listener, a resolver that publishes the listener's DKIM key, the queue with its relay, and
-// the clock that the queue reads.
+// the listener, a resolver that publishes the listener's DKIM key, the queue with its store and
+// its relay, and the clock that the queue reads.
 type submissionServers struct {
 	address    string
 	encryption *tls.Config
@@ -122,7 +127,7 @@ type submissionServers struct {
 }
 
 // startSubmission serves submission on a loopback port over TLS for the test's user and the
-// addresses me@example.org and example.net, with a new queue directory and a fake relay that the
+// addresses me@example.org and example.net, with a new data directory and a fake relay that the
 // queue trusts and logs in to.
 func startSubmission(t *testing.T) *submissionServers {
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
@@ -139,7 +144,8 @@ func startSubmission(t *testing.T) *submissionServers {
 			t.Fatal(err)
 		}
 	}
-	served.queue, err = openQueue(t.TempDir(), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1]}, serverName)
+	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
+	served.queue, err = openQueue(filepath.Join(data.directory, "queue"), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1]}, serverName, data)
 	if err != nil {
 		t.Fatal(err)
 	}

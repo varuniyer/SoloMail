@@ -5,10 +5,12 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,15 +19,20 @@ import (
 )
 
 // A message that the relay has yet to take waits firstRetry after its first failed attempt and then
-// as long as it has been queued, up to four hours.
-const firstRetry = 5 * time.Minute
+// as long as it has been queued, up to four hours, and its last attempt comes at the age lifetime.
+const (
+	firstRetry = 5 * time.Minute
+	lifetime   = 3 * 24 * time.Hour
+)
 
-// An envelope is the content of a queued message's envelope file: the MAIL FROM address, the RCPT
-// addresses that the message waits to reach, and the time of the submission.
+// An envelope is the content of a queued message's envelope file. Recipients are the RCPT addresses
+// that the message waits to reach, and Failed gives a sentence about the failure of each address
+// that it has stopped waiting for.
 type envelope struct {
 	Sender     string
 	Recipients []string
 	Queued     time.Time
+	Failed     map[string]string
 }
 
 // A relay is the SMTP server that takes every queued message: its host and port, and the login
@@ -38,12 +45,13 @@ type relay struct {
 }
 
 // A queue holds each submitted message in its directory as a message file and an envelope file of
-// one name, until the relay has taken it for every recipient. The hostname is the name that it
-// gives the relay for itself. A message without a nextAttempt is due.
+// one name, until the relay has answered for every recipient. It delivers a notice of each
+// failure to the store's INBOX under the hostname. A message without a nextAttempt is due.
 type queue struct {
 	directory   string
 	relay       relay
 	hostname    string
+	store       *store
 	now         func() time.Time
 	added       chan struct{}
 	nextAttempt map[string]time.Time
@@ -51,7 +59,7 @@ type queue struct {
 
 // openQueue creates the directory where it is missing and removes what an earlier process left
 // outside the queued messages: each temporary file, and each message file that lacks an envelope file.
-func openQueue(directory string, relay relay, hostname string) (*queue, error) {
+func openQueue(directory string, relay relay, hostname string, store *store) (*queue, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
@@ -68,12 +76,12 @@ func openQueue(directory string, relay relay, hostname string) (*queue, error) {
 			}
 		}
 	}
-	return &queue{directory: directory, relay: relay, hostname: hostname, now: time.Now, added: make(chan struct{}, 1), nextAttempt: map[string]time.Time{}}, nil
+	return &queue{directory: directory, relay: relay, hostname: hostname, store: store, now: time.Now, added: make(chan struct{}, 1), nextAttempt: map[string]time.Time{}}, nil
 }
 
 // offer hands the message to the relay for the envelope's recipients over TLS that verifies the
 // relay's certificate for its host name, and returns the error that each recipient met, which is
-// nil for a recipient whose copy the relay took.
+// nil for a recipient whose copy the relay took. Only a reply to MAIL, RCPT, or DATA stays an SMTPError.
 func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 	outcomes := map[string]error{}
 	record := func(recipients []string, err error) map[string]error {
@@ -88,10 +96,10 @@ func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 	}
 	defer connection.Close()
 	if err := connection.Hello(q.hostname); err != nil {
-		return record(queued.Recipients, err)
+		return record(queued.Recipients, fmt.Errorf("The relay refused the greeting: %v", err))
 	}
 	if err := connection.Auth(sasl.NewPlainClient("", q.relay.user, q.relay.password)); err != nil {
-		return record(queued.Recipients, err)
+		return record(queued.Recipients, fmt.Errorf("The relay refused the login: %v", err))
 	}
 	if err := connection.Mail(queued.Sender, nil); err != nil {
 		return record(queued.Recipients, err)
@@ -124,8 +132,8 @@ func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 }
 
 // sendDue offers the relay each queued message whose attempt is due, and returns the time until
-// the earliest later attempt when a message still waits. It saves the envelope without the
-// recipients that the relay took, and it removes the files of a message that waits for none.
+// the earliest later attempt when a message still waits. README.md's Relay section gives the order
+// of its writes, which keeps every message across a process that stops between two of them.
 func (q *queue) sendDue() (time.Duration, bool) {
 	entries, err := os.ReadDir(q.directory)
 	if err != nil {
@@ -145,9 +153,17 @@ func (q *queue) sendDue() (time.Duration, bool) {
 		}
 		if err == nil && len(queued.Recipients) > 0 {
 			outcomes := q.offer(queued, path+".message")
+			age := q.now().Sub(queued.Queued)
 			var waiting []string
 			for _, recipient := range queued.Recipients {
-				if err := outcomes[recipient]; err != nil {
+				var reply *smtp.SMTPError
+				switch err := outcomes[recipient]; {
+				case err == nil:
+				case errors.As(err, &reply) && reply.Code/100 == 5:
+					queued.Failed[recipient] = "The relay refused the message for this recipient: " + err.Error()
+				case age >= lifetime:
+					queued.Failed[recipient] = "imaild offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()
+				default:
 					log.Printf("The relay has yet to take the queued message %s: %v", name, err)
 					waiting = append(waiting, recipient)
 				}
@@ -156,10 +172,15 @@ func (q *queue) sendDue() (time.Duration, bool) {
 				queued.Recipients = waiting
 				err = saveJSON(path+".envelope", queued)
 			}
-			q.nextAttempt[name] = q.now().Add(min(max(q.now().Sub(queued.Queued), firstRetry), 4*time.Hour))
+			q.nextAttempt[name] = q.now().Add(min(max(age, firstRetry), 4*time.Hour, lifetime-age))
 		}
 		if err == nil && len(queued.Recipients) == 0 {
-			err = os.Remove(path + ".envelope")
+			if len(queued.Failed) > 0 {
+				err = q.deliverNotice(name, queued)
+			}
+			if err == nil {
+				err = os.Remove(path + ".envelope")
+			}
 			if err == nil {
 				err = syncDirectory(q.directory)
 			}
@@ -180,4 +201,32 @@ func (q *queue) sendDue() (time.Duration, bool) {
 		}
 	}
 	return earliest.Sub(q.now()), waits
+}
+
+// deliverNotice delivers a notice to INBOX that names each recipient that the queued message failed to
+// reach, with the sentence about its failure, above the message's header.
+func (q *queue) deliverNotice(name string, queued envelope) error {
+	content, err := os.ReadFile(filepath.Join(q.directory, name+".message"))
+	if err != nil {
+		return err
+	}
+	_, afterHeader := splitHeader(content)
+	notice := fmt.Sprintf("Return-Path: <>\r\nFrom: Mail Delivery System <MAILER-DAEMON@%s>\r\nTo: <%s>\r\nSubject: A message that you sent failed to reach a recipient\r\n"+
+		"Date: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
+		"imaild has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",
+		q.hostname, queued.Sender, q.now().Format(time.RFC1123Z), name, q.hostname)
+	recipients := make([]string, 0, len(queued.Failed))
+	for recipient := range queued.Failed {
+		recipients = append(recipients, recipient)
+	}
+	slices.Sort(recipients)
+	for _, recipient := range recipients {
+		notice += recipient + "\r\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(queued.Failed[recipient]) + "\r\n\r\n"
+	}
+	inbox, err := q.store.mailbox("INBOX")
+	if err != nil {
+		return err
+	}
+	_, err = inbox.deliver(strings.NewReader(notice + "The message's header follows.\r\n\r\n" + string(content[:len(content)-len(afterHeader)])))
+	return err
 }
