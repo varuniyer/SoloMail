@@ -90,4 +90,4 @@ done
 
 ## Tests
 
-`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS.
+`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS, which a second imaild takes as the first one's relay.

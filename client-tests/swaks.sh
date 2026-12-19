@@ -1,24 +1,30 @@
 #!/bin/bash
-# Sends mail with swaks to the imaild binary that the first argument names, in plain text and over
-# STARTTLS that swaks verifies against the server's certificate, and fails unless the INBOX holds
-# exactly the message that swaks sent over STARTTLS to an accepted recipient. It then submits a
-# message over TLS with the user's login and fails unless the queue holds it under a DKIM signature.
+# Sends mail with swaks to the imaild binary that the first argument names and fails unless the
+# INBOX holds exactly the message that swaks sent over verified STARTTLS to an accepted recipient,
+# and unless a second imaild, the first one's relay, takes the message that swaks submits with a login.
 set -euo pipefail
 imaild=$(realpath "$1")
 work=$(mktemp -d)
-trap 'kill $server; rm -rf "$work"' EXIT
+trap 'kill $server $relay; rm -rf "$work"' EXIT
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
     -keyout "$work/key.pem" -out "$work/certificate.pem" 2> /dev/null
 # The hash's prefix names bcrypt's version 2a and the cost 12.
 "$imaild" hash <<< 'a password of the test' > "$work/password-hash"
 test "$(cut -c 1-7 "$work/password-hash")" = '$2a$12$'
 openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
-# The relay is a closed port, so the submitted message stays in the queue.
+# The relay is an imaild whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-password"
-"$imaild" -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -user me -password-hash "$work/password-hash" -relay localhost:1 -relay-user relay-user -relay-password "$work/relay-password" -dkim-domain example.org -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
+"$imaild" hash < "$work/relay-password" > "$work/relay-password-hash"
+"$imaild" -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -data "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
+    -user relay-user -password-hash "$work/relay-password-hash" -relay localhost:1 -relay-user unused -relay-password "$work/relay-password" \
+    -dkim-domain example.net -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
+relay=$!
+# SSL_CERT_FILE names the roots that Go trusts, so the server verifies the relay against the test's certificate.
+SSL_CERT_FILE="$work/certificate.pem" "$imaild" -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
+    -user me -password-hash "$work/password-hash" -relay localhost:4652 -relay-user relay-user -relay-password "$work/relay-password" \
+    -dkim-domain example.org -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
 server=$!
-until (exec 3<> /dev/tcp/127.0.0.1/2526) 2> /dev/null; do
+until (exec 3<> /dev/tcp/127.0.0.1/2526 4<> /dev/tcp/127.0.0.1/4652) 2> /dev/null; do
     sleep 0.1
 done
 # The sender's domain is under .invalid, for which DNS holds no record, so SPF and DMARC find none.
@@ -48,10 +54,16 @@ test "$(ls "$work/data/INBOX")" = 1
 
 swaks --server localhost --port 4651 -4 --tls-on-connect --tls-verify --tls-ca-path "$work/certificate.pem" --auth PLAIN --auth-user me --auth-password 'a password of the test' \
     --from me@example.org --to someone@client.invalid --body 'a submitted line'
-envelope=("$work"/data/queue/*.envelope)
+until test -z "$(ls "$work/data/queue")"; do
+    sleep 0.1
+done
+envelope=("$work"/relay-data/queue/*.envelope)
 grep -q '^{"Sender":"me@example.org","Recipients":\["someone@client.invalid"\],' "${envelope[0]}"
-grep -q '^Received: by mail.example.org with ESMTPSA (TLS' "${envelope[0]%.envelope}.message"
-grep -q '^DKIM-Signature: a=ed25519-sha256;' "${envelope[0]%.envelope}.message"
-grep -q ' d=example.org;' "${envelope[0]%.envelope}.message"
-grep -q 'a submitted line' "${envelope[0]%.envelope}.message"
-echo "swaks delivered one message over STARTTLS, was refused two, and submitted one"
+relayed=${envelope[0]%.envelope}.message
+test "$(head -n 1 "$relayed" | cut -d ' ' -f 1-5)" = 'Received: by relay.example.net with ESMTPSA'
+grep -q '^Received: by mail.example.org with ESMTPSA (TLS' "$relayed"
+grep -q '^DKIM-Signature: a=ed25519-sha256;' "$relayed"
+grep -q ' d=example.org;' "$relayed"
+grep -q 'a submitted line' "$relayed"
+test "$(ls "$work/data/INBOX")" = 1
+echo "swaks delivered one message over STARTTLS, was refused two, and submitted one that reached the relay"
