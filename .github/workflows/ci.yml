@@ -30,6 +30,18 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - run: sudo apt-get install --yes --no-install-recommends swaks libnet-ssleay-perl
       - run: go build -o imaild . && client-tests/swaks.sh ./imaild
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: varuniyer/confined
+          path: confined
+          persist-credentials: false
+      - name: Compare the system calls that imaild reaches with the lists in system-calls/.
+        run: |
+          go build -C confined/generator -o "$RUNNER_TEMP" ./go-operations
+          for architecture in arm64 amd64; do
+            GOARCH=$architecture "$RUNNER_TEMP/go-operations" . > "$RUNNER_TEMP/$architecture"
+            diff --unified system-calls/$architecture "$RUNNER_TEMP/$architecture"
+          done
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
