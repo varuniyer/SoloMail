@@ -1,0 +1,57 @@
+# imaild
+
+imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP and stores each message as a file.
+
+## What it serves
+
+- imaild listens for SMTP through [go-smtp](https://github.com/emersion/go-smtp) and offers STARTTLS with the certificate it loads at its start.
+- It accepts a message for each recipient that `-recipients` names, by its whole address or by its domain, whatever the letters' case. Every other recipient gets a 550 reply.
+- It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
+- It answers 452 to a recipient past its recipient limit.
+- It answers 421 to a connection that stays idle for its timeout.
+- Each message goes to the INBOX under a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the protocol, and the time. For an encrypted connection it also names the TLS version and cipher suite.
+- The server answers 250 once the disk holds the message.
+
+## Running it
+
+```
+imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.org, example.net' \
+    -certificate certificate.pem -key key.pem
+```
+
+imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Three more flags set its limits:
+
+- `-message-bytes` sets the size that a message must stay below, and starts at 50 MB.
+- `-recipient-limit` sets the number of recipients of one message, and starts at 100.
+- `-timeout` sets the wait for a client's command or for a reply's write, and starts at five minutes.
+
+## Storage
+
+Each mailbox is a directory under the data directory, and `INBOX` is the one that imaild creates and delivers to. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.
+
+A delivery writes the message to a file in the mailbox's directory whose name starts with a dot and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life.
+
+## Builds and releases
+
+Each run of the GitHub workflow takes the newest version of every module before it tests or builds, and the workflow runs on each push to `main`. A request to GitHub's API also starts a run. Go's checksum database checks each module it downloads. go.mod's `toolchain` line pins the Go release, which the workflow sets as `GOTOOLCHAIN`. The same build on your machine takes three commands:
+
+```
+go get -u -t ./...
+go mod tidy
+CGO_ENABLED=0 go build -trimpath -buildvcs=false
+```
+
+A release holds a static binary for Linux on arm64 and on amd64, the go.mod and go.sum that its build resolved, and a build provenance attestation for all four files. A checkout of the release's tag with those two files in place of its own builds the same binaries under the build command above, with `GOOS=linux`, `GOARCH` set to the architecture, and `GOTOOLCHAIN` set to go.mod's toolchain.
+
+`system-calls/arm64` and `system-calls/amd64` list the system calls that imaild's code reaches on each architecture, as the `go-operations` command of [confined](https://github.com/varuniyer/confined) prints them. The workflow prints both lists again after it updates the modules and fails with the difference when one has changed. A module update that makes imaild reach a new system call therefore waits for a commit that changes the list, and its diff shows which calls arrived. With a checkout of confined beside imaild's, these commands write the lists:
+
+```
+(cd ../confined/generator && go install ./go-operations)
+for architecture in arm64 amd64; do
+    CGO_ENABLED=0 GOARCH=$architecture "$(go env GOPATH)/bin/go-operations" . > system-calls/$architecture
+done
+```
+
+## Tests
+
+`go test` sends mail to the server with the standard library's `net/smtp` client over a loopback listener and reads the mailbox's directory. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks) over STARTTLS.
