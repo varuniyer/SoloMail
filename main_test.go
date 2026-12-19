@@ -546,3 +546,25 @@ func TestMessageNeedsOneFromAddress(t *testing.T) {
 		t.Errorf("the mailbox holds the UIDs %v", uids)
 	}
 }
+
+func TestForgedAuthenticationResultsAreRemoved(t *testing.T) {
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
+	kept := "Authentication-Results: other.example.net; spf=pass smtp.mailfrom=example.com\r\n"
+	rest := "From: someone@example.com\r\nSubject: forged\r\n\r\nAuthentication-Results: " + serverName + "; a line of the body\r\n"
+	message := "Authentication-Results: " + serverName + "; dmarc=pass header.from=example.com\r\n" + kept +
+		"AUTHENTICATION-RESULTS: " + strings.ToUpper(serverName) + ";\r\n\tspf=pass smtp.mailfrom=example.com\r\n" +
+		"Authentication-Results: an unreadable value\r\n" + rest
+	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", []string{"me@example.org"}, message); code != 250 {
+		t.Fatalf("the server answered %d", code)
+	}
+	headers := prepended(t, opened, storedUIDs(t, opened)[0], kept+rest)
+	if len(headers) != 3 {
+		t.Errorf("the server put %q before the kept fields", headers)
+	}
+	for _, result := range reported(t, headers) {
+		if report, isDMARC := result.(*authres.DMARCResult); isDMARC && report.Value != authres.ResultNone {
+			t.Errorf("the server reported %+v", report)
+		}
+	}
+}

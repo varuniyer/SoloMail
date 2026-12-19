@@ -146,24 +146,35 @@ func (s *session) Data(message io.Reader) error {
 	// A header field is a line with the lines after it that begin with a space or a tab, and the
 	// header ends at the first empty line.
 	var fromValues []string
-	for header := content; len(header) > 0 && header[0] != '\r' && header[0] != '\n'; {
+	var keptFields bytes.Buffer
+	afterHeader := content
+	for len(afterHeader) > 0 && afterHeader[0] != '\r' && afterHeader[0] != '\n' {
 		length := 0
-		for length < len(header) && (length == 0 || header[length] == ' ' || header[length] == '\t') {
-			lineLength := bytes.IndexByte(header[length:], '\n') + 1
+		for length < len(afterHeader) && (length == 0 || afterHeader[length] == ' ' || afterHeader[length] == '\t') {
+			lineLength := bytes.IndexByte(afterHeader[length:], '\n') + 1
 			if lineLength == 0 {
-				lineLength = len(header) - length
+				lineLength = len(afterHeader) - length
 			}
 			length += lineLength
 		}
-		name, value, _ := bytes.Cut(header[:length], []byte(":"))
-		if strings.EqualFold(string(bytes.TrimSpace(name)), "From") {
-			fromValues = append(fromValues, string(value))
+		name, value, _ := bytes.Cut(afterHeader[:length], []byte(":"))
+		unfolded := strings.NewReplacer("\r", "", "\n", "").Replace(string(value))
+		dropped := false
+		switch strings.ToLower(string(bytes.TrimSpace(name))) {
+		case "from":
+			fromValues = append(fromValues, unfolded)
+		case "authentication-results":
+			identifier, _, err := authres.Parse(unfolded)
+			dropped = err != nil || strings.EqualFold(identifier, s.connection.Server().Domain)
 		}
-		header = header[length:]
+		if !dropped {
+			keptFields.Write(afterHeader[:length])
+		}
+		afterHeader = afterHeader[length:]
 	}
 	var fromAddresses []*mail.Address
 	if len(fromValues) == 1 {
-		fromAddresses, _ = mail.ParseAddressList(strings.NewReplacer("\r", "", "\n", "").Replace(fromValues[0]))
+		fromAddresses, _ = mail.ParseAddressList(fromValues[0])
 	}
 	if len(fromAddresses) != 1 {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
@@ -220,9 +231,9 @@ func (s *session) Data(message io.Reader) error {
 	state, _ := s.connection.TLSConnectionState()
 	target, err := s.store.mailbox(mailboxName)
 	if err == nil {
-		_, err = target.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
+		_, err = target.deliver(io.MultiReader(strings.NewReader(s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
 			helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-			authres.Format(s.connection.Server().Domain, results), content)))
+			authres.Format(s.connection.Server().Domain, results))), &keptFields, bytes.NewReader(afterHeader)))
 	}
 	if err != nil {
 		log.Print(err)
