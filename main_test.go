@@ -67,12 +67,9 @@ func (fakeResolver) LookupAddr(_ context.Context, name string) ([]string, error)
 
 // start serves a new data directory on a loopback port for me@example.org and example.net, with a
 // certificate for the listener's IP address and the resolver in place of DNS. It returns the
-// listener's address, the mailbox, and a client's TLS settings that trust the certificate alone.
-func start(t *testing.T, resolver fakeResolver) (string, *mailbox, *tls.Config) {
-	opened, err := openMailbox(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+// listener's address, the store, and a client's TLS settings that trust the certificate alone.
+func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
+	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +94,7 @@ func start(t *testing.T, resolver fakeResolver) (string, *mailbox, *tls.Config) 
 	}
 	trusted := x509.NewCertPool()
 	trusted.AddCert(certificate)
-	serving := smtp.NewServer(&backend{mailbox: opened, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver})
+	serving := smtp.NewServer(&backend{store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver})
 	serving.Domain = serverName
 	serving.MaxMessageBytes = messageBytes
 	serving.MaxRecipients = recipientLimit
@@ -105,7 +102,7 @@ func start(t *testing.T, resolver fakeResolver) (string, *mailbox, *tls.Config) 
 	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
-	return listener.Addr().String(), opened, &tls.Config{RootCAs: trusted, ServerName: template.IPAddresses[0].String()}
+	return listener.Addr().String(), data, &tls.Config{RootCAs: trusted, ServerName: template.IPAddresses[0].String()}
 }
 
 // connect returns a connection that gave the HELO name and that STARTTLS has encrypted under the
@@ -151,6 +148,14 @@ func send(t *testing.T, connection *client.Client, sender string, recipients []s
 		t.Fatal(err)
 	}
 	return 250
+}
+
+func mailboxNamed(t *testing.T, data *store, name string) *mailbox {
+	opened, err := data.mailbox(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return opened
 }
 
 // prepended reads the mailbox's message with the UID, which must end with the message that the
@@ -217,7 +222,8 @@ func storedUIDs(t *testing.T, stored *mailbox) []uint32 {
 }
 
 func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	connection := connect(t, address, encryption, "client.example")
 	for index, accepted := range []struct {
 		recipients  []string
@@ -243,7 +249,8 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 }
 
 func TestOtherRecipientsAreRefused(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	for _, recipients := range [][]string{{"other@example.org"}, {"me@example.com"}, {"me@sub.example.net"}, {"postmaster"}, {"me@example.org", "me@example.com"}} {
 		if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "From: someone@example.com\r\nSubject: refused\r\n\r\n"); code != 550 {
 			t.Errorf("the server answered %d for %v", code, recipients)
@@ -255,7 +262,8 @@ func TestOtherRecipientsAreRefused(t *testing.T) {
 }
 
 func TestMailWaitsForSTARTTLS(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	connection, err := client.Dial(address)
 	if err != nil {
 		t.Fatal(err)
@@ -280,7 +288,8 @@ func TestMailWaitsForSTARTTLS(t *testing.T) {
 }
 
 func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	dialed, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +322,8 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 }
 
 func TestMessageSizeLimit(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	header := "From: someone@example.com\r\n\r\n"
 	connection := connect(t, address, encryption, "client.example")
 	if _, advertised := connection.Extension("SIZE"); advertised != strconv.Itoa(messageBytes) {
@@ -332,7 +342,8 @@ func TestMessageSizeLimit(t *testing.T) {
 }
 
 func TestRecipientLimit(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	recipients := slices.Repeat([]string{"me@example.org"}, recipientLimit)
 	if code := send(t, connect(t, address, encryption, "client.example"), "sender@example.com", recipients, "From: someone@example.com\r\nSubject: at the limit\r\n\r\n"); code != 250 {
 		t.Errorf("the server answered %d for %d recipients", code, recipientLimit)
@@ -358,7 +369,7 @@ func TestIdleConnectionEnds(t *testing.T) {
 }
 
 func TestSPFResultIsReported(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{
+	address, data, encryption := start(t, fakeResolver{
 		records: map[string][]string{
 			"pass.example":     {"v=spf1 ip4:127.0.0.1 -all"},
 			"fail.example":     {"v=spf1 -all"},
@@ -367,6 +378,7 @@ func TestSPFResultIsReported(t *testing.T) {
 		},
 		failing: map[string]bool{"temperror.example": true},
 	})
+	opened := mailboxNamed(t, data, "INBOX")
 	for index, checked := range []struct {
 		sender string
 		report authres.SPFResult
@@ -391,10 +403,11 @@ func TestSPFResultIsReported(t *testing.T) {
 
 func TestDKIMResultsAreReported(t *testing.T) {
 	key, record := signingKey(t)
-	address, opened, encryption := start(t, fakeResolver{
+	address, data, encryption := start(t, fakeResolver{
 		records: map[string][]string{"selector._domainkey.published.example": {record}},
 		failing: map[string]bool{"selector._domainkey.failing.example": true},
 	})
+	opened := mailboxNamed(t, data, "INBOX")
 	message := "From: someone@published.example\r\nSubject: signed\r\n\r\nThe signed body.\r\n"
 	for index, checked := range []struct {
 		message string
@@ -429,7 +442,7 @@ func TestDKIMResultsAreReported(t *testing.T) {
 func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 	key, keyRecord := signingKey(t)
 	authorized := []string{"v=spf1 ip4:127.0.0.1 -all"}
-	address, opened, encryption := start(t, fakeResolver{
+	address, data, encryption := start(t, fakeResolver{
 		records: map[string][]string{
 			"reject.example":                            authorized,
 			"_dmarc.reject.example":                     {"v=DMARC1; p=reject"},
@@ -441,6 +454,8 @@ func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 			"_dmarc.strict.example":                     {"v=DMARC1; p=reject; adkim=s; aspf=s"},
 			"selector._domainkey.strict.example":        {keyRecord},
 			"selector._domainkey.mail.strict.example":   {keyRecord},
+			"_dmarc.quarantine.example":                 {"v=DMARC1; p=quarantine"},
+			"selector._domainkey.quarantine.example":    {keyRecord},
 			"_dmarc.none.example":                       {"v=DMARC1; p=none"},
 			"_dmarc.subdomains.example":                 {"v=DMARC1; p=none; sp=reject"},
 			"_dmarc.malformed.example":                  {"v=DMARC1; p=unknown"},
@@ -454,34 +469,37 @@ func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 			"_dmarc.failing.example":                     true,
 		},
 	})
-	stored := 0
+	stored := map[string]int{}
 	for _, decided := range []struct {
 		name    string
 		sender  string
 		from    string
 		signers []string
 		code    int
+		mailbox string
 		result  authres.ResultValue
 	}{
-		{"aligned SPF alone", "bounces@reject.example", "reject.example", nil, 250, authres.ResultPass},
-		{"aligned DKIM alone", "bounces@other.example", "reject.example", []string{"reject.example"}, 250, authres.ResultPass},
-		{"neither check under reject", "bounces@other.example", "reject.example", nil, 550, ""},
-		{"an unaligned DKIM pass under reject", "bounces@other.example", "reject.example", []string{"other.example"}, 550, ""},
-		{"neither check under none", "bounces@other.example", "none.example", nil, 250, authres.ResultFail},
-		{"relaxed SPF from a subdomain", "bounces@mail.reject.example", "reject.example", nil, 250, authres.ResultPass},
-		{"relaxed DKIM from a subdomain", "bounces@other.example", "reject.example", []string{"mail.reject.example"}, 250, authres.ResultPass},
-		{"strict SPF from a subdomain", "bounces@mail.strict.example", "strict.example", nil, 550, ""},
-		{"strict DKIM from a subdomain", "bounces@other.example", "strict.example", []string{"mail.strict.example"}, 550, ""},
-		{"strict DKIM from the same domain", "bounces@other.example", "strict.example", []string{"strict.example"}, 250, authres.ResultPass},
-		{"the subdomain policy", "bounces@other.example", "sub.subdomains.example", nil, 550, ""},
-		{"the domain's own policy beside a subdomain policy", "bounces@other.example", "subdomains.example", nil, 250, authres.ResultFail},
-		{"a domain without a record", "bounces@other.example", "unpublished.example", nil, 250, authres.ResultNone},
-		{"a record with an unknown policy", "bounces@other.example", "malformed.example", nil, 250, authres.ResultPermError},
-		{"a failing lookup of the record", "bounces@reject.example", "failing.example", nil, 451, ""},
-		{"a failing lookup of the only aligned key under reject", "bounces@other.example", "reject.example", []string{"failing.reject.example"}, 451, ""},
-		{"a failing lookup of the aligned SPF record under reject", "bounces@failing.reject.example", "reject.example", nil, 451, ""},
-		{"a failing lookup of one key beside an aligned pass", "bounces@other.example", "reject.example", []string{"failing.reject.example", "second.reject.example"}, 250, authres.ResultPass},
-		{"a failing lookup of the only aligned key under none", "bounces@other.example", "none.example", []string{"failing.none.example"}, 250, authres.ResultTempError},
+		{"aligned SPF alone", "bounces@reject.example", "reject.example", nil, 250, "INBOX", authres.ResultPass},
+		{"aligned DKIM alone", "bounces@other.example", "reject.example", []string{"reject.example"}, 250, "INBOX", authres.ResultPass},
+		{"neither check under reject", "bounces@other.example", "reject.example", nil, 550, "", ""},
+		{"an unaligned DKIM pass under reject", "bounces@other.example", "reject.example", []string{"other.example"}, 550, "", ""},
+		{"neither check under quarantine", "bounces@other.example", "quarantine.example", nil, 250, "Junk", authres.ResultFail},
+		{"an aligned pass under quarantine", "bounces@other.example", "quarantine.example", []string{"quarantine.example"}, 250, "INBOX", authres.ResultPass},
+		{"neither check under none", "bounces@other.example", "none.example", nil, 250, "INBOX", authres.ResultFail},
+		{"relaxed SPF from a subdomain", "bounces@mail.reject.example", "reject.example", nil, 250, "INBOX", authres.ResultPass},
+		{"relaxed DKIM from a subdomain", "bounces@other.example", "reject.example", []string{"mail.reject.example"}, 250, "INBOX", authres.ResultPass},
+		{"strict SPF from a subdomain", "bounces@mail.strict.example", "strict.example", nil, 550, "", ""},
+		{"strict DKIM from a subdomain", "bounces@other.example", "strict.example", []string{"mail.strict.example"}, 550, "", ""},
+		{"strict DKIM from the same domain", "bounces@other.example", "strict.example", []string{"strict.example"}, 250, "INBOX", authres.ResultPass},
+		{"the subdomain policy", "bounces@other.example", "sub.subdomains.example", nil, 550, "", ""},
+		{"the domain's own policy beside a subdomain policy", "bounces@other.example", "subdomains.example", nil, 250, "INBOX", authres.ResultFail},
+		{"a domain without a record", "bounces@other.example", "unpublished.example", nil, 250, "INBOX", authres.ResultNone},
+		{"a record with an unknown policy", "bounces@other.example", "malformed.example", nil, 250, "INBOX", authres.ResultPermError},
+		{"a failing lookup of the record", "bounces@reject.example", "failing.example", nil, 451, "", ""},
+		{"a failing lookup of the only aligned key under reject", "bounces@other.example", "reject.example", []string{"failing.reject.example"}, 451, "", ""},
+		{"a failing lookup of the aligned SPF record under reject", "bounces@failing.reject.example", "reject.example", nil, 451, "", ""},
+		{"a failing lookup of one key beside an aligned pass", "bounces@other.example", "reject.example", []string{"failing.reject.example", "second.reject.example"}, 250, "INBOX", authres.ResultPass},
+		{"a failing lookup of the only aligned key under none", "bounces@other.example", "none.example", []string{"failing.none.example"}, 250, "INBOX", authres.ResultTempError},
 	} {
 		message := "From: Someone <someone@" + decided.from + ">\r\nSubject: " + decided.name + "\r\n\r\nA line of text.\r\n"
 		for _, signer := range decided.signers {
@@ -490,15 +508,17 @@ func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 		if code := send(t, connect(t, address, encryption, "client.example"), decided.sender, []string{"me@example.org"}, message); code != decided.code {
 			t.Errorf("the server answered %d for %s", code, decided.name)
 		}
-		uids := storedUIDs(t, opened)
 		if decided.code == 250 {
-			stored++
+			stored[decided.mailbox]++
 		}
-		if len(uids) != stored {
-			t.Fatalf("the mailbox holds the UIDs %v after %s", uids, decided.name)
+		for _, name := range []string{"INBOX", "Junk"} {
+			if uids := storedUIDs(t, mailboxNamed(t, data, name)); len(uids) != stored[name] {
+				t.Fatalf("%s holds the UIDs %v after %s", name, uids, decided.name)
+			}
 		}
 		if decided.code == 250 {
-			results := reported(t, prepended(t, opened, uids[stored-1], message))
+			opened := mailboxNamed(t, data, decided.mailbox)
+			results := reported(t, prepended(t, opened, storedUIDs(t, opened)[stored[decided.mailbox]-1], message))
 			if report, isDMARC := results[len(results)-1].(*authres.DMARCResult); !isDMARC || report.Value != decided.result || report.From != decided.from {
 				t.Errorf("the server reported %+v for %s", results[len(results)-1], decided.name)
 			}
@@ -507,7 +527,8 @@ func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 }
 
 func TestMessageNeedsOneFromAddress(t *testing.T) {
-	address, opened, encryption := start(t, fakeResolver{})
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
 	for _, header := range []string{
 		"Subject: without a From header\r\n",
 		"From: first@example.com\r\nFrom: second@example.com\r\n",

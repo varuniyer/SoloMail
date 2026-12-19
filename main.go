@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/mail"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,11 +25,11 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// A backend gives each connection a session that delivers to the mailbox. The recipients are
+// A backend gives each connection a session that delivers to the store's mailboxes. The recipients are
 // the addresses and domains that it accepts mail for, in lower case. The resolver answers the DNS
 // lookups of the checks.
 type backend struct {
-	mailbox    *mailbox
+	store      *store
 	recipients map[string]bool
 	resolver   spf.DNSResolver
 }
@@ -98,7 +97,7 @@ func aligned(authenticated, from string, mode dmarc.AlignmentMode) bool {
 	return organizationalDomain(authenticated) == organizationalDomain(from)
 }
 
-// Data answers after the mailbox holds the message under its Delivered-To headers, a Received
+// Data answers after a mailbox holds the message under its Delivered-To headers, a Received
 // header, and an Authentication-Results header that reports the message's SPF, DKIM, and DMARC
 // results. The SPF check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
 func (s *session) Data(message io.Reader) error {
@@ -171,6 +170,7 @@ func (s *session) Data(message io.Reader) error {
 	}
 	fromDomain := fromAddresses[0].Address[strings.LastIndex(fromAddresses[0].Address, "@")+1:]
 
+	mailboxName := "INBOX"
 	dmarcReport := &authres.DMARCResult{Value: authres.ResultNone, From: hostCharacters(fromDomain)}
 	record, err := dmarc.LookupWithOptions(fromDomain, &dmarc.LookupOptions{LookupTXT: lookupTXT})
 	inherited := err == dmarc.ErrNoPolicy && organizationalDomain(fromDomain) != strings.ToLower(fromDomain)
@@ -201,6 +201,9 @@ func (s *session) Data(message io.Reader) error {
 			dmarcReport.Value = authres.ResultTempError
 		case alignedCheckFailedTemporarily:
 			verdictOpen = true
+		case policy == dmarc.PolicyQuarantine:
+			mailboxName = "Junk"
+			dmarcReport.Value = authres.ResultFail
 		case policy == dmarc.PolicyReject:
 			return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message fails DMARC, and the policy of its From domain asks to reject it."}
 		default:
@@ -215,9 +218,12 @@ func (s *session) Data(message io.Reader) error {
 	results = append(results, dmarcReport)
 
 	state, _ := s.connection.TLSConnectionState()
-	_, err = s.mailbox.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
-		helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-		authres.Format(s.connection.Server().Domain, results), content)))
+	target, err := s.store.mailbox(mailboxName)
+	if err == nil {
+		_, err = target.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
+			helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
+			authres.Format(s.connection.Server().Domain, results), content)))
+	}
 	if err != nil {
 		log.Print(err)
 		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
@@ -249,15 +255,14 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	opened, err := openMailbox(filepath.Join(*data, "INBOX"))
-	if err != nil {
+	receiving := &backend{store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver}
+	if _, err := receiving.store.mailbox("INBOX"); err != nil {
 		log.Fatal(err)
 	}
 	certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
 	if err != nil {
 		log.Fatal(err)
 	}
-	receiving := &backend{mailbox: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver}
 	for _, recipient := range strings.Split(*recipients, ",") {
 		receiving.recipients[strings.ToLower(strings.TrimSpace(recipient))] = true
 	}

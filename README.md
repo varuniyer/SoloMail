@@ -10,12 +10,12 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
 - It answers 452 to a recipient past its recipient limit.
 - It answers 421 to a connection that stays idle for its timeout.
-- Each message goes to the INBOX under one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
+- Each stored message begins with one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
 - It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds.
 - It verifies the first ten DKIM signatures (RFC 6376) of a message through [go-msgauth](https://github.com/emersion/go-msgauth) and reports each result in the same header.
 - It answers 550 to a message whose header holds anything other than one `From` header with one address.
 - It evaluates DMARC (RFC 7489) for the domain of that address, with the record that go-msgauth looks up and the organizational domain from [publicsuffix](https://pkg.go.dev/golang.org/x/net/publicsuffix). A subdomain without a record takes its organizational domain's record and that record's subdomain policy. A message passes when SPF or DKIM passes for a domain that the record's alignment modes match with the From domain.
-- A message that fails DMARC under the policy `reject` gets a 550 reply. A message whose verdict a temporary DNS failure leaves open gets a 451 reply, so its sender tries again. Every other message is stored with its DMARC result in the `Authentication-Results` header.
+- A message that fails DMARC under the policy `reject` gets a 550 reply, and one that fails under `quarantine` goes to the `Junk` mailbox. A message whose verdict a temporary DNS failure leaves open gets a 451 reply, so its sender tries again. Every other message goes to the INBOX. Each stored message carries its DMARC result in the `Authentication-Results` header.
 - The server answers 250 once the disk holds the message.
 
 ## Running it
@@ -33,7 +33,7 @@ imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Three more flag
 
 ## Storage
 
-Each mailbox is a directory under the data directory, and `INBOX` is the one that imaild creates and delivers to. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.
+Each mailbox is a directory under the data directory. imaild creates `INBOX` at its start and `Junk` with the first message that it quarantines. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.
 
 A delivery writes the message to a file in the mailbox's directory whose name starts with a dot and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life.
 

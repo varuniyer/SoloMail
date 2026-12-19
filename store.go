@@ -13,6 +13,28 @@ import (
 	"time"
 )
 
+// A store holds the mailboxes of a data directory, each a directory of the mailbox's name. It opens
+// each mailbox once, so one mailbox value guards the UIDs of its directory.
+type store struct {
+	directory string
+	mutex     sync.Mutex
+	mailboxes map[string]*mailbox
+}
+
+// mailbox returns the mailbox of the name, which it creates on the first use of a new name.
+func (s *store) mailbox(name string) (*mailbox, error) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if opened, found := s.mailboxes[name]; found {
+		return opened, nil
+	}
+	opened, err := openMailbox(filepath.Join(s.directory, name))
+	if err == nil {
+		s.mailboxes[name] = opened
+	}
+	return opened, err
+}
+
 // A mailbox is a directory that holds one file per message, named by the message's UID in decimal,
 // and a state file. The mutex admits one UID reservation at a time.
 type mailbox struct {
