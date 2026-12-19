@@ -151,7 +151,7 @@ func startSubmission(t *testing.T) *submissionServers {
 		}
 	}
 	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
-	served.queue, err = openQueue(filepath.Join(data.directory, "queue"), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1]}, serverName, data)
+	served.queue, err = openQueue(filepath.Join(data.directory, "queue"), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1], timeout: timeout}, serverName, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,8 +337,8 @@ func TestSubmissionListenerSpeaksTLSFromTheFirstByte(t *testing.T) {
 		t.Fatal(err)
 	}
 	connection.SetReadDeadline(time.Now().Add(timeout))
-	if reply, err := io.ReadAll(connection); err != nil || len(reply) != 0 {
-		t.Errorf("the listener answered %q to a plain text EHLO, %v", reply, err)
+	if received, err := io.ReadAll(connection); err != nil || len(received) != 0 {
+		t.Errorf("the listener answered %q to a plain text EHLO, %v", received, err)
 	}
 }
 

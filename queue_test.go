@@ -103,6 +103,14 @@ func TestRelayWithoutVerifiedTLSGetsNothing(t *testing.T) {
 			t.Cleanup(func() { plain.Close() })
 			served.queue.relay.address = listener.Addr().String()
 		},
+		"a relay that stays silent": func(served *submissionServers) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { listener.Close() })
+			served.queue.relay.address = listener.Addr().String()
+		},
 		"a closed port": func(served *submissionServers) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {

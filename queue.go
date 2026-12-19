@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
+	client "net/smtp"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
-
-	"github.com/emersion/go-sasl"
-	"github.com/emersion/go-smtp"
 )
 
 // A message that the relay has yet to take waits firstRetry after its first failed attempt and then
@@ -46,6 +47,33 @@ type relay struct {
 	user     string
 	password string
 	roots    *x509.CertPool
+	timeout  time.Duration
+}
+
+// A reply is an SMTP reply's code and its text.
+type reply struct {
+	code int
+	text string
+}
+
+func (r *reply) Error() string {
+	return fmt.Sprintf("SMTP error %d: %s", r.code, r.text)
+}
+
+// A timedConnection gives each read and each write its timeout.
+type timedConnection struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c timedConnection) Read(buffer []byte) (int, error) {
+	c.SetDeadline(time.Now().Add(c.timeout))
+	return c.Conn.Read(buffer)
+}
+
+func (c timedConnection) Write(buffer []byte) (int, error) {
+	c.SetDeadline(time.Now().Add(c.timeout))
+	return c.Conn.Write(buffer)
 }
 
 // A queue holds each submitted message in its directory as a message file and an envelope file of
@@ -85,33 +113,51 @@ func openQueue(directory string, relay relay, hostname string, store *store) (*q
 
 // offer hands the message to the relay for the envelope's recipients over TLS that verifies the
 // relay's certificate for its host name, and returns the error that each recipient met, which is
-// nil for a recipient whose copy the relay took. Only a reply to MAIL, RCPT, or DATA stays an SMTPError.
+// nil for a recipient whose copy the relay took. Only a reply to MAIL, RCPT, or DATA becomes a reply.
 func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 	outcomes := map[string]error{}
 	record := func(recipients []string, err error) map[string]error {
+		// The text leaves out the enhanced status code (RFC 3463) that begins each line of a reply.
+		var answered *textproto.Error
+		if errors.As(err, &answered) {
+			err = &reply{answered.Code, regexp.MustCompile(`(?m)^[245]\.\d{1,3}\.\d{1,3} `).ReplaceAllString(answered.Msg, "")}
+		}
 		for _, recipient := range recipients {
 			outcomes[recipient] = err
 		}
 		return outcomes
 	}
-	connection, err := smtp.DialTLS(q.relay.address, &tls.Config{RootCAs: q.relay.roots})
+	host, _, err := net.SplitHostPort(q.relay.address)
 	if err != nil {
 		return record(queued.Recipients, err)
 	}
-	defer connection.Close()
-	if err := connection.Hello(q.hostname); err != nil {
+	dialed, err := net.DialTimeout("tcp", q.relay.address, q.relay.timeout)
+	if err != nil {
+		return record(queued.Recipients, err)
+	}
+	defer dialed.Close()
+	// net/smtp sends a login only over a *tls.Conn, and the handshake here has verified the relay before it.
+	encrypted := tls.Client(timedConnection{dialed, q.relay.timeout}, &tls.Config{RootCAs: q.relay.roots, ServerName: host})
+	if err := encrypted.Handshake(); err != nil {
+		return record(queued.Recipients, err)
+	}
+	connection, err := client.NewClient(encrypted, host)
+	if err == nil {
+		err = connection.Hello(q.hostname)
+	}
+	if err != nil {
 		return record(queued.Recipients, fmt.Errorf("The relay refused the greeting: %v", err))
 	}
-	if err := connection.Auth(sasl.NewPlainClient("", q.relay.user, q.relay.password)); err != nil {
+	if err := connection.Auth(client.PlainAuth("", q.relay.user, q.relay.password, host)); err != nil {
 		return record(queued.Recipients, fmt.Errorf("The relay refused the login: %v", err))
 	}
-	if err := connection.Mail(queued.Sender, nil); err != nil {
+	if err := connection.Mail(queued.Sender); err != nil {
 		return record(queued.Recipients, err)
 	}
 	var taken []string
 	for _, recipient := range queued.Recipients {
-		if err := connection.Rcpt(recipient, nil); err != nil {
-			outcomes[recipient] = err
+		if err := connection.Rcpt(recipient); err != nil {
+			record([]string{recipient}, err)
 		} else {
 			taken = append(taken, recipient)
 		}
@@ -160,10 +206,10 @@ func (q *queue) sendDue() (time.Duration, bool) {
 			age := q.now().Sub(queued.Queued)
 			var waiting []string
 			for _, recipient := range queued.Recipients {
-				var reply *smtp.SMTPError
+				var refusal *reply
 				switch err := outcomes[recipient]; {
 				case err == nil:
-				case errors.As(err, &reply) && reply.Code/100 == 5:
+				case errors.As(err, &refusal) && refusal.code/100 == 5:
 					queued.Failed = append(queued.Failed, failedRecipient{recipient, "The relay refused the message for this recipient: " + err.Error()})
 				case age >= lifetime:
 					queued.Failed = append(queued.Failed, failedRecipient{recipient, "imaild offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()})

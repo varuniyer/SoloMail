@@ -370,7 +370,7 @@ func main() {
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
 	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
-	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
+	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
@@ -413,7 +413,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n")}, *hostname, receiving.store)
+	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n"), timeout: *timeout}, *hostname, receiving.store)
 	if err != nil {
 		log.Fatal(err)
 	}
