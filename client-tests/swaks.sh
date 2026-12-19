@@ -1,15 +1,19 @@
 #!/bin/bash
 # Sends mail with swaks to the imaild binary that the first argument names, in plain text and over
 # STARTTLS that swaks verifies against the server's certificate, and fails unless the INBOX holds
-# exactly the message that swaks sent over STARTTLS to an accepted recipient.
+# exactly the message that swaks sent over STARTTLS to an accepted recipient. It then submits a
+# message over TLS with the user's login and fails unless the queue holds it.
 set -euo pipefail
 imaild=$(realpath "$1")
 work=$(mktemp -d)
 trap 'kill $server; rm -rf "$work"' EXIT
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
     -keyout "$work/key.pem" -out "$work/certificate.pem" 2> /dev/null
-"$imaild" -listen 127.0.0.1:2526 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -certificate "$work/certificate.pem" -key "$work/key.pem" &
+# The hash's prefix names bcrypt's version 2a and the cost 12.
+"$imaild" hash <<< 'a password of the test' > "$work/password-hash"
+test "$(cut -c 1-7 "$work/password-hash")" = '$2a$12$'
+"$imaild" -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
+    -user me -password-hash "$work/password-hash" -certificate "$work/certificate.pem" -key "$work/key.pem" &
 server=$!
 until (exec 3<> /dev/tcp/127.0.0.1/2526) 2> /dev/null; do
     sleep 0.1
@@ -39,8 +43,10 @@ send other@example.org 'a refused line' "${encryption[@]}"
 test "$status" = 24
 test "$(ls "$work/data/INBOX")" = 1
 
-# The hash's prefix names bcrypt's version 2a and the cost 12.
-hash=$("$imaild" hash <<< 'a password of the test')
-test "${hash:0:7}" = '$2a$12$'
-test "${#hash}" = 60
-echo "swaks delivered one message over STARTTLS and was refused two, and imaild hashed a password"
+swaks --server localhost --port 4651 -4 --tls-on-connect --tls-verify --tls-ca-path "$work/certificate.pem" --auth PLAIN --auth-user me --auth-password 'a password of the test' \
+    --from me@example.org --to someone@client.invalid --body 'a submitted line'
+envelope=("$work"/data/queue/*.envelope)
+test "$(< "${envelope[0]}")" = '{"Sender":"me@example.org","Recipients":["someone@client.invalid"]}'
+grep -q '^Received: by mail.example.org with ESMTPSA (TLS' "${envelope[0]%.envelope}.message"
+grep -q 'a submitted line' "${envelope[0]%.envelope}.message"
+echo "swaks delivered one message over STARTTLS, was refused two, and submitted one"

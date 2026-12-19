@@ -78,15 +78,8 @@ func (fakeResolver) LookupAddr(_ context.Context, name string) ([]string, error)
 	return nil, &net.DNSError{Name: name, IsNotFound: true}
 }
 
-// start serves a new data directory on a loopback port for me@example.org and example.net, with a
-// certificate for the listener's IP address and the resolver in place of DNS. It returns the
-// listener's address, the store, and a client's TLS settings that trust the certificate alone.
-func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
-	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+// testCertificate makes a certificate for the IP address and returns it with a pool that trusts it alone.
+func testCertificate(t *testing.T, address net.IP) (tls.Certificate, *x509.CertPool) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +88,7 @@ func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
 		SerialNumber: big.NewInt(1),
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
-		IPAddresses:  []net.IP{listener.Addr().(*net.TCPAddr).IP},
+		IPAddresses:  []net.IP{address},
 	}
 	encoded, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -107,15 +100,28 @@ func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
 	}
 	trusted := x509.NewCertPool()
 	trusted.AddCert(certificate)
+	return tls.Certificate{Certificate: [][]byte{encoded}, PrivateKey: key}, trusted
+}
+
+// start serves a new data directory on a loopback port for me@example.org and example.net, with a
+// certificate for the listener's IP address and the resolver in place of DNS. It returns the
+// listener's address, the store, and a client's TLS settings that trust the certificate alone.
+func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
+	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, trusted := testCertificate(t, listener.Addr().(*net.TCPAddr).IP)
 	serving := smtp.NewServer(&backend{store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}})
 	serving.Domain = serverName
 	serving.MaxMessageBytes = messageBytes
 	serving.MaxRecipients = recipientLimit
 	serving.ReadTimeout = timeout
-	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
+	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
-	return listener.Addr().String(), data, &tls.Config{RootCAs: trusted, ServerName: template.IPAddresses[0].String()}
+	return listener.Addr().String(), data, &tls.Config{RootCAs: trusted, ServerName: listener.Addr().(*net.TCPAddr).IP.String()}
 }
 
 // connect returns a connection that gave the HELO name and that STARTTLS has encrypted under the

@@ -1,6 +1,6 @@
 // The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
-// a file in the INBOX directory under a data directory. "imaild hash" reads a password from standard
-// input and prints its bcrypt hash.
+// a file in a mailbox directory under a data directory. It queues that person's own messages from a
+// submission listener. "imaild hash" reads a password from standard input and prints its bcrypt hash.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -202,6 +203,8 @@ func fromAddress(fields []headerField) (string, bool) {
 	return addresses[0].Address, true
 }
 
+var fromRefusal = &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
+
 // Data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
 // Authentication-Results headers. The last reports the SPF, DKIM, and DMARC results, and the SPF
 // check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
@@ -261,7 +264,7 @@ func (s *session) Data(message io.Reader) error {
 	}
 	from, found := fromAddress(fields)
 	if !found {
-		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
+		return fromRefusal
 	}
 	fromDomain := from[strings.LastIndex(from, "@")+1:]
 
@@ -321,10 +324,12 @@ func (s *session) Data(message io.Reader) error {
 	}
 	if err != nil {
 		log.Print(err)
-		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
+		return storeFailure
 	}
 	return nil
 }
+
+var storeFailure = &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
 
 func (s *session) Reset() {
 	s.sender = ""
@@ -346,9 +351,12 @@ func main() {
 		return
 	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
-	data := flag.String("data", "", "directory that holds the mailboxes")
+	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission over TLS on")
+	data := flag.String("data", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
+	user := flag.String("user", "", "name of the one user")
+	passwordHashFile := flag.String("password-hash", "", "file that holds the bcrypt hash of the user's password")
 	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
@@ -356,7 +364,7 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" || *certificateFile == "" || *keyFile == "" {
+	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -372,13 +380,26 @@ func main() {
 	for _, recipient := range strings.Split(*recipients, ",") {
 		receiving.recipients[strings.ToLower(strings.TrimSpace(recipient))] = true
 	}
+	passwordHash, err := os.ReadFile(*passwordHashFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	submitting := &submission{account: account{user: *user, passwordHash: bytes.TrimSpace(passwordHash)}, recipients: receiving.recipients, queue: filepath.Join(*data, "queue")}
+	if err := os.MkdirAll(submitting.queue, 0o700); err != nil {
+		log.Fatal(err)
+	}
 	server := smtp.NewServer(receiving)
 	server.Addr = *listen
-	server.Domain = *hostname
-	server.MaxMessageBytes = *messageBytes
-	server.MaxRecipients = *recipientLimit
-	server.ReadTimeout = *timeout
-	server.WriteTimeout = *timeout
-	server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	submissionServer := smtp.NewServer(submitting)
+	submissionServer.Addr = *submissionListen
+	for _, configured := range []*smtp.Server{server, submissionServer} {
+		configured.Domain = *hostname
+		configured.MaxMessageBytes = *messageBytes
+		configured.MaxRecipients = *recipientLimit
+		configured.ReadTimeout = *timeout
+		configured.WriteTimeout = *timeout
+		configured.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	}
+	go func() { log.Fatal(submissionServer.ListenAndServeTLS()) }()
 	log.Fatal(server.ListenAndServe())
 }

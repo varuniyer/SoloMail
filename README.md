@@ -1,6 +1,6 @@
 # imaild
 
-imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP and stores each message as a file.
+imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and queues the messages that its user submits.
 
 ## What it serves
 
@@ -20,31 +20,37 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - A message that fails DMARC under the policy `reject` gets a 550 reply, and one that fails under `quarantine` goes to the `Junk` mailbox. A message whose verdict a temporary DNS failure leaves open gets a 451 reply, so its sender tries again. Every other message goes to the INBOX. Each stored message carries its DMARC result in the `Authentication-Results` header.
 - The server answers 250 once the disk holds the message.
 
+## Submission
+
+- imaild serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener.
+- It offers AUTH with the PLAIN mechanism through [go-sasl](https://github.com/emersion/go-sasl) for one account, whose name is `-user` and whose password has the bcrypt hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
+- The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
+- The message size limit, the recipient limit, and the timeout of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
+- It puts a `Received` header before the message, which holds four things: the server's name, the protocol `ESMTPSA`, the TLS version and cipher suite, and the time.
+- It answers 250 once the disk holds the message and its envelope in the queue.
+
 ## Running it
 
 ```
+imaild hash < password > password-hash
 imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -certificate certificate.pem -key key.pem
+    -certificate certificate.pem -key key.pem -user me -password-hash password-hash
 ```
 
-imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Four more flags set its limits and checks:
+`imaild hash` reads a password from standard input and prints its bcrypt hash with cost 12, which [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto/bcrypt) computes. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Four more flags set its limits and checks:
 
 - `-message-bytes` sets the size that a message must stay below, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.
 - `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
 - `-timeout` sets the wait for a client's command or for a reply's write, and starts at five minutes.
 
-`imaild hash` reads a password from standard input and prints its bcrypt hash with cost 12, which [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto/bcrypt) computes:
-
-```
-imaild hash < password > password-hash
-```
-
 ## Storage
 
 Each mailbox is a directory under the data directory. imaild creates `INBOX` at its start and `Junk` with the first message that it quarantines. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.
 
-A delivery writes the message to a file in the mailbox's directory whose name starts with a dot and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves the dot file behind, and the next process removes each such file when it opens the mailbox.
+A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox.
+
+The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header, and the file that ends in `.envelope` holds the MAIL FROM address and the RCPT addresses as JSON. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
 
 ## Builds and releases
 
@@ -69,4 +75,4 @@ done
 
 ## Tests
 
-`go test` sends mail to the server with the standard library's `net/smtp` client over a loopback listener and reads the mailbox's directory. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS.
+`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS.
