@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"blitiri.com.ar/go/spf"
-	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 	"golang.org/x/net/publicsuffix"
@@ -209,33 +208,30 @@ func (s *deliverySession) data(content []byte) *reply {
 	helo := hostCharacters(s.connection.helo)
 	spfDomain := s.connection.helo
 	spfResult, _ := spf.CheckHostWithSender(s.connection.peer.IP, s.connection.helo, s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
-	spfReport := &authres.SPFResult{Value: authres.ResultValue(spfResult)}
+	results := []authenticationResult{{"spf", string(spfResult), []authenticationProperty{{"smtp.helo", helo}}}}
 	if at := strings.LastIndex(s.sender, "@"); at >= 0 {
 		spfDomain = s.sender[at+1:]
-		spfReport.From = hostCharacters(spfDomain)
-	} else {
-		spfReport.Helo = helo
+		results[0].properties[0] = authenticationProperty{"smtp.mailfrom", hostCharacters(spfDomain)}
 	}
-	results := []authres.Result{spfReport}
 	// go-msgauth verifies the first ten signatures, which bounds the work that one message asks for.
 	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(content), &dkim.VerifyOptions{
 		LookupTXT:        lookupTXT,
 		MaxVerifications: 10,
 	})
 	if err != nil && !errors.Is(err, dkim.ErrTooManySignatures) {
-		results = append(results, &authres.DKIMResult{Value: authres.ResultPermError})
+		results = append(results, authenticationResult{method: "dkim", result: "permerror"})
 	} else if len(verifications) == 0 {
-		results = append(results, &authres.DKIMResult{Value: authres.ResultNone})
+		results = append(results, authenticationResult{method: "dkim", result: "none"})
 	}
 	for _, verification := range verifications {
-		report := &authres.DKIMResult{Value: authres.ResultFail, Domain: hostCharacters(verification.Domain)}
+		report := authenticationResult{"dkim", "fail", []authenticationProperty{{"header.d", hostCharacters(verification.Domain)}}}
 		switch {
 		case verification.Err == nil:
-			report.Value = authres.ResultPass
+			report.result = "pass"
 		case dkim.IsTempFail(verification.Err):
-			report.Value = authres.ResultTempError
+			report.result = "temperror"
 		case dkim.IsPermFail(verification.Err):
-			report.Value = authres.ResultPermError
+			report.result = "permerror"
 		}
 		results = append(results, report)
 	}
@@ -245,8 +241,8 @@ func (s *deliverySession) data(content []byte) *reply {
 	for _, field := range fields {
 		dropped := field.name == "return-path"
 		if field.name == "authentication-results" {
-			identifier, _, err := authres.Parse(field.value)
-			dropped = err != nil || strings.EqualFold(identifier, s.hostname)
+			identifier, _, wellFormed := parseAuthenticationResults(field.value)
+			dropped = !wellFormed || strings.EqualFold(identifier, s.hostname)
 		}
 		if !dropped {
 			keptFields.Write(field.bytes)
@@ -259,7 +255,7 @@ func (s *deliverySession) data(content []byte) *reply {
 	fromDomain := from[strings.LastIndex(from, "@")+1:]
 
 	mailboxName := "INBOX"
-	dmarcReport := &authres.DMARCResult{Value: authres.ResultNone, From: hostCharacters(fromDomain)}
+	dmarcResult := "none"
 	record, err := dmarc.LookupWithOptions(fromDomain, &dmarc.LookupOptions{LookupTXT: lookupTXT})
 	inherited := err == dmarc.ErrNoPolicy && organizationalDomain(fromDomain) != strings.ToLower(fromDomain)
 	if inherited {
@@ -284,33 +280,33 @@ func (s *deliverySession) data(content []byte) *reply {
 		// that check would change what happens to the message.
 		switch {
 		case passes:
-			dmarcReport.Value = authres.ResultPass
+			dmarcResult = "pass"
 		case alignedCheckFailedTemporarily && policy == dmarc.PolicyNone:
-			dmarcReport.Value = authres.ResultTempError
+			dmarcResult = "temperror"
 		case alignedCheckFailedTemporarily:
 			verdictOpen = true
 		case policy == dmarc.PolicyQuarantine:
 			mailboxName = "Junk"
-			dmarcReport.Value = authres.ResultFail
+			dmarcResult = "fail"
 		case policy == dmarc.PolicyReject:
 			return &reply{550, "5.7.1 The message fails DMARC, and the policy of its From domain asks to reject it."}
 		default:
-			dmarcReport.Value = authres.ResultFail
+			dmarcResult = "fail"
 		}
 	} else if err != dmarc.ErrNoPolicy {
-		dmarcReport.Value = authres.ResultPermError
+		dmarcResult = "permerror"
 	}
 	if verdictOpen {
 		return &reply{451, "4.7.1 A DNS lookup failed temporarily, so the DMARC verdict for the message is still open."}
 	}
-	results = append(results, dmarcReport)
+	results = append(results, authenticationResult{"dmarc", dmarcResult, []authenticationProperty{{"header.from", hostCharacters(fromDomain)}}})
 
 	state := s.connection.tlsState
 	target, err := s.store.mailbox(mailboxName)
 	if err == nil {
 		_, err = target.deliver(io.MultiReader(strings.NewReader("Return-Path: <"+s.sender+">\r\n"+s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
 			helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-			authres.Format(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)))
+			formatAuthenticationResults(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)))
 	}
 	if err != nil {
 		log.Print(err)
