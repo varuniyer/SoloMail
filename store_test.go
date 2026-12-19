@@ -105,7 +105,7 @@ func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A delivery that stops before its rename leaves a file like these two.
-	for _, name := range []string{".incoming-123", ".incoming-456"} {
+	for _, name := range []string{".temporary-123", ".temporary-456"} {
 		if err := os.WriteFile(filepath.Join(directory, name), []byte("a part of a message"), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -50,12 +50,12 @@ type mailboxState struct {
 	NextUID     uint32
 }
 
-// incomingPrefix begins the name of a file that holds a delivery in progress.
-const incomingPrefix = ".incoming-"
+// temporaryPrefix begins the name of a file that a rename has yet to give its lasting name.
+const temporaryPrefix = ".temporary-"
 
 // openMailbox creates the directory and its state file where either is missing. A new mailbox takes
-// the time of its creation, in seconds, as its UIDVALIDITY. A file that a delivery of an earlier
-// process left unfinished goes, because the store opens a mailbox before it delivers to it.
+// the time of its creation, in seconds, as its UIDVALIDITY. A temporary file that an earlier
+// process left behind goes, because the store opens a mailbox before it writes to it.
 func openMailbox(directory string) (*mailbox, error) {
 	opened := &mailbox{directory: directory}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -66,7 +66,7 @@ func openMailbox(directory string) (*mailbox, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), incomingPrefix) {
+		if strings.HasPrefix(entry.Name(), temporaryPrefix) {
 			if err := os.Remove(filepath.Join(directory, entry.Name())); err != nil {
 				return nil, err
 			}
@@ -97,13 +97,18 @@ func (m *mailbox) loadState() (mailboxState, error) {
 	return state, json.Unmarshal(content, &state)
 }
 
-// saveState replaces the state file through a rename and returns once the disk holds the new state.
 func (m *mailbox) saveState(state mailboxState) error {
-	content, err := json.Marshal(state)
+	return saveJSON(m.statePath(), state)
+}
+
+// saveJSON replaces the file with the value's JSON through a rename and returns once the disk holds
+// the new content under the file's name.
+func saveJSON(path string, value any) error {
+	content, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	temporary, err := os.CreateTemp(m.directory, ".state-")
+	temporary, err := os.CreateTemp(filepath.Dir(path), temporaryPrefix)
 	if err != nil {
 		return err
 	}
@@ -111,17 +116,17 @@ func (m *mailbox) saveState(state mailboxState) error {
 	if err := writeAndSync(temporary, bytes.NewReader(content)); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary.Name(), m.statePath()); err != nil {
+	if err := os.Rename(temporary.Name(), path); err != nil {
 		return err
 	}
-	return syncDirectory(m.directory)
+	return syncDirectory(filepath.Dir(path))
 }
 
 // deliver stores the message as a new file and returns its UID once the disk holds the file under
 // that name. It reserves the UID in the state file before the file takes its name, so a delivery
 // that stops between the two steps leaves a UID that stays unused.
 func (m *mailbox) deliver(message io.Reader) (uint32, error) {
-	temporary, err := os.CreateTemp(m.directory, incomingPrefix)
+	temporary, err := os.CreateTemp(m.directory, temporaryPrefix)
 	if err != nil {
 		return 0, err
 	}
