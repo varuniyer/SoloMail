@@ -1,0 +1,128 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// A mailbox is a directory that holds one file per message, named by the message's UID in decimal,
+// and a state file. The mutex admits one UID reservation at a time.
+type mailbox struct {
+	directory string
+	mutex     sync.Mutex
+}
+
+// A mailboxState is the content of a mailbox's state file: the UIDVALIDITY that IMAP reports for
+// the mailbox and the UID that its next message takes.
+type mailboxState struct {
+	UIDValidity uint32
+	NextUID     uint32
+}
+
+// openMailbox creates the directory and its state file where either is missing. A new mailbox takes
+// the time of its creation, in seconds, as its UIDVALIDITY.
+func openMailbox(directory string) (*mailbox, error) {
+	opened := &mailbox{directory: directory}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return nil, err
+	}
+	_, err := opened.loadState()
+	if errors.Is(err, fs.ErrNotExist) {
+		err = opened.saveState(mailboxState{UIDValidity: uint32(time.Now().Unix()), NextUID: 1})
+	}
+	return opened, err
+}
+
+func (m *mailbox) statePath() string {
+	return filepath.Join(m.directory, ".imaild.json")
+}
+
+// messagePath names the file that holds the message with the UID.
+func (m *mailbox) messagePath(uid uint32) string {
+	return filepath.Join(m.directory, strconv.FormatUint(uint64(uid), 10))
+}
+
+func (m *mailbox) loadState() (mailboxState, error) {
+	var state mailboxState
+	content, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return state, err
+	}
+	return state, json.Unmarshal(content, &state)
+}
+
+// saveState replaces the state file through a rename and returns once the disk holds the new state.
+func (m *mailbox) saveState(state mailboxState) error {
+	content, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(m.directory, ".state-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	if err := writeAndSync(temporary, bytes.NewReader(content)); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), m.statePath()); err != nil {
+		return err
+	}
+	return syncDirectory(m.directory)
+}
+
+// deliver stores the message as a new file and returns its UID once the disk holds the file under
+// that name. It reserves the UID in the state file before the file takes its name, so a delivery
+// that stops between the two steps leaves a UID that stays unused.
+func (m *mailbox) deliver(message io.Reader) (uint32, error) {
+	temporary, err := os.CreateTemp(m.directory, ".incoming-")
+	if err != nil {
+		return 0, err
+	}
+	// The removal finds nothing once the rename below has given the file its UID.
+	defer os.Remove(temporary.Name())
+	if err := writeAndSync(temporary, message); err != nil {
+		return 0, err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	state, err := m.loadState()
+	if err != nil {
+		return 0, err
+	}
+	uid := state.NextUID
+	state.NextUID++
+	if err := m.saveState(state); err != nil {
+		return 0, err
+	}
+	if err := os.Rename(temporary.Name(), m.messagePath(uid)); err != nil {
+		return 0, err
+	}
+	return uid, syncDirectory(m.directory)
+}
+
+func writeAndSync(file *os.File, content io.Reader) error {
+	defer file.Close()
+	if _, err := io.Copy(file, content); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// syncDirectory has the disk take the directory's entries, which keeps a rename across a power loss.
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	return directory.Sync()
+}

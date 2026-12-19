@@ -1,0 +1,115 @@
+package main
+
+import (
+	"errors"
+	"net"
+	client "net/smtp"
+	"net/textproto"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/emersion/go-smtp"
+)
+
+// start serves a new data directory on a loopback port, for the address me@example.org and the
+// domain example.net, and returns the listener's address and the mailbox.
+func start(t *testing.T) (string, *mailbox) {
+	opened, err := openMailbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving := smtp.NewServer(&backend{mailbox: opened, recipients: map[string]bool{"me@example.org": true, "example.net": true}})
+	go serving.Serve(listener)
+	t.Cleanup(func() { serving.Close() })
+	return listener.Addr().String(), opened
+}
+
+// send offers the server one message for the recipients and returns the code of the first reply
+// that refuses a step, or 250 once the server has answered the message's last line.
+func send(t *testing.T, address string, recipients []string, message string) int {
+	connection, err := client.Dial(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	err = connection.Mail("sender@example.com")
+	for _, recipient := range recipients {
+		if err == nil {
+			err = connection.Rcpt(recipient)
+		}
+	}
+	if err == nil {
+		writer, dataErr := connection.Data()
+		if err = dataErr; err == nil {
+			if _, err = writer.Write([]byte(message)); err != nil {
+				t.Fatal(err)
+			}
+			err = writer.Close()
+		}
+	}
+	var refusal *textproto.Error
+	if errors.As(err, &refusal) {
+		return refusal.Code
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 250
+}
+
+// storedUIDs lists the UIDs of the mailbox's messages in increasing order.
+func storedUIDs(t *testing.T, stored *mailbox) []uint32 {
+	entries, err := os.ReadDir(stored.directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uids []uint32
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".") {
+			uid, err := strconv.ParseUint(entry.Name(), 10, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uids = append(uids, uint32(uid))
+		}
+	}
+	slices.Sort(uids)
+	return uids
+}
+
+func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
+	address, opened := start(t)
+	for index, recipients := range [][]string{{"me@example.org"}, {"anyone@example.net"}, {"ME@Example.Org", "other@EXAMPLE.net"}} {
+		message := "Subject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
+		if code := send(t, address, recipients, message); code != 250 {
+			t.Fatalf("the server answered %d for %v", code, recipients)
+		}
+		uids := storedUIDs(t, opened)
+		if len(uids) != index+1 || index > 0 && uids[index] <= uids[index-1] {
+			t.Fatalf("after message %d the mailbox holds the UIDs %v", index, uids)
+		}
+		content, err := os.ReadFile(opened.messagePath(uids[index]))
+		if err != nil || string(content) != message {
+			t.Errorf("UID %d holds %q, %v", uids[index], content, err)
+		}
+	}
+}
+
+func TestOtherRecipientsAreRefused(t *testing.T) {
+	address, opened := start(t)
+	for _, recipients := range [][]string{{"other@example.org"}, {"me@example.com"}, {"me@sub.example.net"}, {"postmaster"}, {"me@example.org", "me@example.com"}} {
+		if code := send(t, address, recipients, "Subject: refused\r\n\r\n"); code != 550 {
+			t.Errorf("the server answered %d for %v", code, recipients)
+		}
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 0 {
+		t.Errorf("the mailbox holds the UIDs %v", uids)
+	}
+}
