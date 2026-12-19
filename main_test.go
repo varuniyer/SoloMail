@@ -107,7 +107,10 @@ func testCertificate(t *testing.T, address net.IP) (tls.Certificate, *x509.CertP
 // certificate for the listener's IP address and the resolver in place of DNS. It returns the
 // listener's address, the store, and a client's TLS settings that trust the certificate alone.
 func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
-	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
+	data, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

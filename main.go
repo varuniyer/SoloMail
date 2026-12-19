@@ -320,11 +320,12 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	receiving := &backend{hostname: *hostname, store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver,
-		blocklists: strings.FieldsFunc(*blocklists, func(character rune) bool { return character == ',' || character == ' ' })}
-	if _, err := receiving.store.mailbox("INBOX"); err != nil {
+	opened, err := openStore(*data)
+	if err != nil {
 		log.Fatal(err)
 	}
+	receiving := &backend{hostname: *hostname, store: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver,
+		blocklists: strings.FieldsFunc(*blocklists, func(character rune) bool { return character == ',' || character == ' ' })}
 	certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
 	if err != nil {
 		log.Fatal(err)
@@ -356,7 +357,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n"), timeout: *timeout}, *hostname, receiving.store)
+	queue, err := openQueue(filepath.Join(*data, queueName), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n"), timeout: *timeout}, *hostname, receiving.store)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -150,8 +150,11 @@ func startSubmission(t *testing.T) *submissionServers {
 			t.Fatal(err)
 		}
 	}
-	data := &store{directory: t.TempDir(), mailboxes: map[string]*mailbox{}}
-	served.queue, err = openQueue(filepath.Join(data.directory, "queue"), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1], timeout: timeout}, serverName, data)
+	data, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.queue, err = openQueue(filepath.Join(data.directory, queueName), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1], timeout: timeout}, serverName, data)
 	if err != nil {
 		t.Fatal(err)
 	}

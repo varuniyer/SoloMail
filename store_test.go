@@ -15,7 +15,7 @@ import (
 )
 
 func TestConcurrentDeliveriesTakeDistinctUIDs(t *testing.T) {
-	opened, err := openMailbox(t.TempDir())
+	opened, err := openMailbox(t.TempDir(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestReopenedMailboxKeepsItsUIDs(t *testing.T) {
 	var uids [2]uint32
 	var states [2]mailboxState
 	for index := range uids {
-		opened, err := openMailbox(directory)
+		opened, err := openMailbox(directory, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestReopenedMailboxKeepsItsUIDs(t *testing.T) {
 }
 
 func TestFailedDeliveryLeavesNoFile(t *testing.T) {
-	opened, err := openMailbox(t.TempDir())
+	opened, err := openMailbox(t.TempDir(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestFailedDeliveryLeavesNoFile(t *testing.T) {
 
 func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
 	directory := t.TempDir()
-	opened, err := openMailbox(directory)
+	opened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reopened, err := openMailbox(directory)
+	reopened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
 
 func TestStateKeepsFlagsDatesAndSizesAcrossOpenings(t *testing.T) {
 	directory := t.TempDir()
-	opened, err := openMailbox(directory)
+	opened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestStateKeepsFlagsDatesAndSizesAcrossOpenings(t *testing.T) {
 	if _, err := opened.deliver(strings.NewReader("a second message"), nil, received.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := openMailbox(directory)
+	reopened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestStateKeepsFlagsDatesAndSizesAcrossOpenings(t *testing.T) {
 
 func TestOpeningMatchesTheStateWithTheFiles(t *testing.T) {
 	directory := t.TempDir()
-	opened, err := openMailbox(directory)
+	opened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestOpeningMatchesTheStateWithTheFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reopened, err := openMailbox(directory)
+	reopened, err := openMailbox(directory, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
