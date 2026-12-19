@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,18 +35,48 @@ const (
 var commandsBeforeLogin = []string{"CAPABILITY", "NOOP", "LOGOUT", "ID", "LOGIN", "AUTHENTICATE"}
 
 // imapCapabilities lists what the server tells a client that it speaks.
-const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ ID ENABLE"
+const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE CHILDREN SPECIAL-USE ID ENABLE"
 
 // literalMarker matches the end of a line that announces a literal. The first group is the
 // literal's size, and the second holds the plus sign of a literal that skips the continuation
 // request (RFC 7888).
 var literalMarker = regexp.MustCompile(`\{([0-9]+)(\+?)\}$`)
 
+// hasFlag tells whether the flags hold the flag, whatever the letters' case.
+func hasFlag(flags []string, flag string) bool {
+	return slices.ContainsFunc(flags, func(held string) bool { return strings.EqualFold(held, flag) })
+}
+
+// holdsBelow tells whether one of the names is a mailbox below the name.
+func holdsBelow(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(other string) bool { return strings.HasPrefix(other, name+".") })
+}
+
+// withUpperCaseInbox returns the name with a leading INBOX in upper case, whatever case the client wrote.
+func withUpperCaseInbox(name string) string {
+	if len(name) >= 5 && strings.EqualFold(name[:5], "INBOX") && (len(name) == 5 || name[5] == '.') {
+		return "INBOX" + name[5:]
+	}
+	return name
+}
+
+// storedName returns the name as the store spells it, and whether a mailbox may carry the name
+// under the rule of the README's IMAP section.
+func storedName(name string) (string, bool) {
+	name = withUpperCaseInbox(name)
+	valid := name != queueName && len(name) <= 255 && !slices.Contains(strings.Split(name, "."), "")
+	for _, character := range []byte(name) {
+		valid = valid && character >= ' ' && character <= '~' && strings.IndexByte(`/\*%`, character) < 0
+	}
+	return name, valid
+}
+
 // An imapServer serves IMAP4rev1 (RFC 3501) for the account's mailboxes on a listener that speaks
 // TLS from the first byte. timeout bounds the wait for a command before the login, for the rest of
 // a command, and for a write. idleTimeout bounds the wait for a command after the login.
 type imapServer struct {
 	account        *account
+	store          *store
 	timeout        time.Duration
 	idleTimeout    time.Duration
 	messageTimeout time.Duration
@@ -173,6 +206,9 @@ commands:
 			}
 			return each, len(arguments) == count && !slices.ContainsFunc(arguments, func(item argument) bool { return item.list != nil })
 		}
+		outsideGrammar := func() {
+			answer("BAD", "The command's arguments are outside of its grammar.")
+		}
 		// login answers a login with the name and the password. Each failure waits for loginPause
 		// before its answer.
 		login := func(user, password string) {
@@ -190,7 +226,7 @@ commands:
 		}
 		switch {
 		case !wellFormed:
-			answer("BAD", "The command's arguments are outside of its grammar.")
+			outsideGrammar()
 			continue
 		case !authenticated && !slices.Contains(commandsBeforeLogin, verb):
 			answer("BAD", "Before the login this server takes "+strings.Join(commandsBeforeLogin, ", ")+".")
@@ -200,7 +236,7 @@ commands:
 		case "CAPABILITY":
 			untagged("CAPABILITY %s", imapCapabilities)
 			answer("OK", "These are the server's capabilities.")
-		case "NOOP":
+		case "NOOP", "SUBSCRIBE", "UNSUBSCRIBE":
 			answer("OK", "The server did nothing.")
 		case "ID":
 			untagged(`ID ("name" "imaild")`)
@@ -251,6 +287,188 @@ commands:
 			} else {
 				login(credentials[1], credentials[2])
 			}
+		case "NAMESPACE":
+			untagged(`NAMESPACE (("" ".")) NIL NIL`)
+			answer("OK", "Every mailbox is the account's own.")
+		case "LIST", "LSUB":
+			// A client of RFC 5258 may put selection options before the names and return options after them.
+			onlySpecialUse := false
+			if len(arguments) > 0 && arguments[0].list != nil {
+				onlySpecialUse = slices.ContainsFunc(arguments[0].list, func(option argument) bool { return strings.EqualFold(option.text, "SPECIAL-USE") })
+				arguments = arguments[1:]
+			}
+			if len(arguments) == 4 && strings.EqualFold(arguments[2].text, "RETURN") && arguments[3].list != nil {
+				arguments = arguments[:2]
+			}
+			names, shaped := texts(2)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			if names[1] == "" {
+				untagged(`%s (\Noselect) "." ""`, verb)
+				answer("OK", "The dot separates the levels of a mailbox name.")
+				break
+			}
+			// The star of a pattern stands for any characters and the percent sign for any but the dot.
+			matcher, err := regexp.Compile("(?s)^" + strings.NewReplacer(`\*`, ".*", "%", "[^.]*").Replace(regexp.QuoteMeta(withUpperCaseInbox(names[0]+names[1]))) + "$")
+			if err != nil {
+				outsideGrammar()
+				break
+			}
+			s.store.mutex.Lock()
+			held := slices.Sorted(maps.Keys(s.store.mailboxes))
+			s.store.mutex.Unlock()
+			for _, name := range held {
+				attributes := `\HasNoChildren`
+				if holdsBelow(held, name) {
+					attributes = `\HasChildren`
+				}
+				use, special := specialUse[name]
+				if special {
+					attributes += " " + use
+				}
+				if matcher.MatchString(name) && (special || !onlySpecialUse) {
+					untagged(`%s (%s) "." %s`, verb, attributes, imapString(name))
+				}
+			}
+			answer("OK", "These are the mailboxes that the pattern matches.")
+		case "CREATE":
+			names, shaped := texts(1)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			name, valid := storedName(strings.TrimSuffix(names[0], "."))
+			if _, found := s.store.existing(name); found || !valid {
+				answer("NO", "The server takes a new name that a mailbox may carry.")
+				break
+			}
+			if err := s.store.createWithAncestors(name); err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to create the mailbox.")
+				break
+			}
+			answer("OK", "The mailbox exists now.")
+		case "DELETE":
+			names, shaped := texts(1)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			name, _ := storedName(names[0])
+			s.store.mutex.Lock()
+			deleted, found := s.store.mailboxes[name]
+			var err error
+			var refusal error
+			switch {
+			case !found:
+				refusal = errors.New("[NONEXISTENT] The server holds no mailbox of that name.")
+			case name == "INBOX":
+				refusal = errors.New("[CANNOT] The INBOX stays.")
+			case holdsBelow(slices.Collect(maps.Keys(s.store.mailboxes)), name):
+				refusal = errors.New("[HASCHILDREN] The mailboxes below this one go first.")
+			default:
+				delete(s.store.mailboxes, name)
+				deleted.mutex.Lock()
+				err = os.RemoveAll(deleted.directory)
+				deleted.mutex.Unlock()
+			}
+			s.store.mutex.Unlock()
+			switch {
+			case refusal != nil:
+				answer("NO", refusal.Error())
+			case err != nil:
+				log.Print(err)
+				answer("NO", "The server failed to remove the mailbox's files.")
+			default:
+				answer("OK", "The mailbox is gone.")
+			}
+		case "RENAME":
+			names, shaped := texts(2)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			source, _ := storedName(names[0])
+			target, valid := storedName(strings.TrimSuffix(names[1], "."))
+			s.store.mutex.Lock()
+			var err error
+			var refusal error
+			if _, taken := s.store.mailboxes[target]; taken || !valid || strings.HasPrefix(target, source+".") {
+				refusal = errors.New("The new name must be one that a mailbox may carry and that none carries, outside of the old name's levels.")
+			} else if _, found := s.store.mailboxes[source]; !found || source == "INBOX" {
+				refusal = errors.New("The server renames an existing mailbox other than the INBOX.")
+			} else {
+				for _, name := range slices.Collect(maps.Keys(s.store.mailboxes)) {
+					if renamed := s.store.mailboxes[name]; err == nil && (name == source || strings.HasPrefix(name, source+".")) {
+						renamed.mutex.Lock()
+						newName := target + name[len(source):]
+						directory := filepath.Join(s.store.directory, newName)
+						if err = os.Rename(renamed.directory, directory); err == nil {
+							renamed.directory = directory
+							delete(s.store.mailboxes, name)
+							s.store.mailboxes[newName] = renamed
+						}
+						renamed.mutex.Unlock()
+					}
+				}
+				if err == nil {
+					err = syncDirectory(s.store.directory)
+				}
+			}
+			s.store.mutex.Unlock()
+			if err == nil && refusal == nil {
+				err = s.store.createWithAncestors(target)
+			}
+			switch {
+			case refusal != nil:
+				answer("NO", refusal.Error())
+			case err != nil:
+				log.Print(err)
+				answer("NO", "The server failed to rename the mailbox's directory.")
+			default:
+				answer("OK", "The mailbox carries its new name.")
+			}
+		case "STATUS":
+			if len(arguments) != 2 || arguments[0].list != nil || arguments[1].list == nil {
+				outsideGrammar()
+				break
+			}
+			name, _ := storedName(arguments[0].text)
+			opened, found := s.store.existing(name)
+			if !found {
+				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
+				break
+			}
+			opened.mutex.Lock()
+			var unseen, deleted, size int64
+			for _, stored := range opened.state.Messages {
+				size += stored.Size
+				if !hasFlag(stored.Flags, `\Seen`) {
+					unseen++
+				}
+				if hasFlag(stored.Flags, `\Deleted`) {
+					deleted++
+				}
+			}
+			counts := map[string]int64{"MESSAGES": int64(len(opened.state.Messages)), "RECENT": 0, "UIDNEXT": int64(opened.state.NextUID), "UIDVALIDITY": int64(opened.state.UIDValidity), "UNSEEN": unseen, "DELETED": deleted, "SIZE": size}
+			opened.mutex.Unlock()
+			var items []string
+			for _, item := range arguments[1].list {
+				count, known := counts[strings.ToUpper(item.text)]
+				if !known {
+					items = nil
+					break
+				}
+				items = append(items, strings.ToUpper(item.text)+" "+strconv.FormatInt(count, 10))
+			}
+			if items == nil {
+				outsideGrammar()
+				break
+			}
+			untagged("STATUS %s (%s)", imapString(name), strings.Join(items, " "))
+			answer("OK", "These are the mailbox's counts.")
 		default:
 			answer("BAD", "This server takes the commands of IMAP4rev1 and of its capabilities.")
 		}

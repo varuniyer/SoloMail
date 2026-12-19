@@ -73,6 +73,27 @@ func (s *store) mailbox(name string) (*mailbox, error) {
 	return opened, err
 }
 
+// createWithAncestors opens the mailbox of the name and each mailbox above it, so a client that
+// lists level by level finds it.
+func (s *store) createWithAncestors(name string) error {
+	for end := 0; end <= len(name); end++ {
+		if end == len(name) || name[end] == '.' {
+			if _, err := s.mailbox(name[:end]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// existing leaves a name without a mailbox as it is, where mailbox creates one.
+func (s *store) existing(name string) (*mailbox, bool) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	opened, found := s.mailboxes[name]
+	return opened, found
+}
+
 // A mailbox is a directory that holds a state file and one file per message, named by the UID in
 // decimal. The mutex guards every field.
 type mailbox struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -97,4 +98,15 @@ func parseCommand(lines, literals []string) (tag, verb string, arguments []argum
 			line = line[end:]
 		}
 	}
+}
+
+// imapString writes the text as an IMAP quoted string, or as a literal where the text holds a byte
+// that a quoted string of IMAP4rev1 leaves out.
+func imapString(text string) string {
+	for _, character := range []byte(text) {
+		if character == '\r' || character == '\n' || character == 0 || character >= 0x80 {
+			return fmt.Sprintf("{%d}\r\n%s", len(text), text)
+		}
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text) + `"`
 }

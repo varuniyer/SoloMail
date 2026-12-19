@@ -6,7 +6,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,9 +23,13 @@ const (
 	imapConnections = 20
 )
 
-// startIMAP serves IMAP on a loopback port for the test's user. It returns the
+// startIMAP serves a new store over IMAP on a loopback port for the test's user. It returns the
 // server, the listener's address, and a client's TLS settings that trust the certificate alone.
 func startIMAP(t *testing.T) (*imapServer, string, *tls.Config) {
+	data, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	passwordHash, err := hashPassword(testPassword, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +43,7 @@ func startIMAP(t *testing.T) (*imapServer, string, *tls.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := &imapServer{account: &account, timeout: timeout, idleTimeout: imapIdleTimeout,
+	serving := &imapServer{account: &account, store: data, timeout: timeout, idleTimeout: imapIdleTimeout,
 		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}
 	go serving.serve(listener)
 	t.Cleanup(func() { listener.Close() })
@@ -141,6 +149,8 @@ func expect(t *testing.T, responses []string, expected ...string) {
 	}
 }
 
+const testMessage = "From: Someone <someone@example.com>\r\nTo: me@example.org\r\nSubject: a test\r\nDate: Wed, 04 Mar 2026 05:06:07 +0100\r\nMessage-ID: <1@example.com>\r\n\r\nA line of text.\r\n"
+
 // send writes the text to the socket as given.
 func (l *imapLines) send(text string) {
 	l.t.Helper()
@@ -164,7 +174,7 @@ func (l *imapLines) ended() {
 func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
-	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ ID ENABLE")
+	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE CHILDREN SPECIAL-USE ID ENABLE")
 	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("ID NIL"), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("NOOP"))
@@ -338,5 +348,114 @@ func TestIMAPConnectionEndsAfterItsIdleTime(t *testing.T) {
 	lines.send("t APPEND INBOX {10+}\r\nabc")
 	if line, err := lines.reader.ReadString('\n'); err != io.EOF {
 		t.Errorf("the server sent %q, %v for a literal that stopped", line, err)
+	}
+}
+
+func TestIMAPListsMailboxesByPattern(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	expect(t, lines.succeed("NAMESPACE"), `* NAMESPACE (("" ".")) NIL NIL`)
+	for _, name := range []string{"Lists.Go.Announce", `"Lists.Other One"`, "Listless"} {
+		lines.succeed("CREATE " + name)
+	}
+	all := []string{
+		`* LIST (\HasNoChildren \Archive) "." "Archive"`, `* LIST (\HasNoChildren \Drafts) "." "Drafts"`, `* LIST (\HasNoChildren) "." "INBOX"`, `* LIST (\HasNoChildren \Junk) "." "Junk"`,
+		`* LIST (\HasNoChildren) "." "Listless"`, `* LIST (\HasChildren) "." "Lists"`, `* LIST (\HasChildren) "." "Lists.Go"`, `* LIST (\HasNoChildren) "." "Lists.Go.Announce"`,
+		`* LIST (\HasNoChildren) "." "Lists.Other One"`, `* LIST (\HasNoChildren \Sent) "." "Sent"`, `* LIST (\HasNoChildren \Trash) "." "Trash"`,
+	}
+	expect(t, lines.succeed(`LIST "" "*"`), all...)
+	expect(t, lines.succeed(`LIST "" *`), all...)
+	expect(t, lines.succeed(`LIST (SUBSCRIBED) "" "*" RETURN (CHILDREN SPECIAL-USE)`), all...)
+	expect(t, lines.succeed(`LSUB "" "*"`), strings.Split(strings.ReplaceAll(strings.Join(all, "\n"), "* LIST", "* LSUB"), "\n")...)
+	expect(t, lines.succeed(`LIST "" ""`), `* LIST (\Noselect) "." ""`)
+	expect(t, lines.succeed(`LIST "" "%"`), all[0], all[1], all[2], all[3], all[4], all[5], all[9], all[10])
+	expect(t, lines.succeed(`LIST "" "Lists.%"`), all[6], all[8])
+	expect(t, lines.succeed(`LIST "Lists." "%"`), all[6], all[8])
+	expect(t, lines.succeed(`LIST "Lists." "*"`), all[6], all[7], all[8])
+	expect(t, lines.succeed(`LIST "" "List%"`), all[4], all[5])
+	expect(t, lines.succeed(`LIST "" "*.%nn*"`), all[7])
+	expect(t, lines.succeed(`LIST "" inbox`), all[2])
+	expect(t, lines.succeed(`LIST "" "lists"`))
+	expect(t, lines.succeed(`LIST "" "(a|b)[c]+\\"`))
+	expect(t, lines.succeed(`LIST (SPECIAL-USE) "" "*"`), all[0], all[1], all[3], all[9], all[10])
+	expect(t, lines.succeed(`SUBSCRIBE Lists`))
+	expect(t, lines.succeed(`UNSUBSCRIBE Lists`))
+	lines.answered(`LIST ""`, "BAD")
+	lines.answered(`LIST "" ("*")`, "BAD")
+}
+
+func TestIMAPMailboxNamesStayInsideTheDataDirectory(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	before := fileNames(t, serving.store.directory)
+	literal := func(name string) string { return fmt.Sprintf("{%d+}\r\n%s", len(name), name) }
+	for _, name := range []string{
+		"..", ".", "../outside", "a/b", `"a\\b"`, "/tmp/outside", ".hidden", ".imaild.json", "a..b", ".a", "queue", `"a*"`, `"a%"`, `""`, "INBOX", "inbox", "Trash",
+		literal("a\r\nb"), literal("a\x01b"), literal("a\x7fb"), literal("caf\xc3\xa9"), literal("a/../../b"), strings.Repeat("a", 256), "Trash.. ",
+	} {
+		lines.answered("CREATE "+name, "NO")
+		lines.answered("RENAME Junk "+name, "NO")
+		if name != "INBOX" && name != "inbox" && name != "Trash" {
+			lines.answered("DELETE "+name, "NO")
+			lines.answered("STATUS "+name+" (MESSAGES)", "NO")
+		}
+	}
+	if after := fileNames(t, serving.store.directory); !slices.Equal(after, before) {
+		t.Errorf("the data directory went from %v to %v", before, after)
+	}
+	// A name of the longest length and one with each other printable character are mailboxes.
+	lines.succeed("CREATE " + strings.Repeat("a", 255))
+	lines.succeed(`CREATE "a b!#$&'()+,-:;<=>?@[]^_{|}~` + "`" + `"`)
+	expect(t, lines.succeed(`LIST "" "a b*"`), `* LIST (\HasNoChildren) "." "a b!#$&'()+,-:;<=>?@[]^_{|}~`+"`"+`"`)
+}
+
+func TestIMAPCreatesRenamesAndDeletesMailboxes(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	lines.succeed("CREATE Projects.Mail.")
+	lines.answered("CREATE Projects", "NO")
+	lines.answered("CREATE projects.Mail", "OK")
+	below, _ := serving.store.existing("Projects.Mail")
+	if _, err := below.deliver(strings.NewReader(testMessage), []string{`\Seen`}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, lines.succeed("STATUS Projects.Mail (MESSAGES UIDNEXT UNSEEN RECENT DELETED SIZE)"), fmt.Sprintf(`* STATUS "Projects.Mail" (MESSAGES 1 UIDNEXT 2 UNSEEN 0 RECENT 0 DELETED 0 SIZE %d)`, len(testMessage)))
+	lines.answered("STATUS Projects.Mail (MESSAGES OTHER)", "BAD")
+	lines.answered("STATUS Projects.Mail MESSAGES", "BAD")
+	lines.answered("STATUS Absent (MESSAGES)", "NO")
+	lines.answered("DELETE Projects", "NO")
+	lines.answered("DELETE INBOX", "NO")
+	lines.answered("DELETE Absent", "NO")
+	lines.answered("RENAME INBOX Other", "NO")
+	lines.answered("RENAME Absent Other", "NO")
+	lines.answered("RENAME Projects Trash", "NO")
+	lines.answered("RENAME Projects Projects.Below", "NO")
+	lines.succeed("RENAME Projects Work.Current")
+	expect(t, lines.succeed(`LIST "" "*o*"`), `* LIST (\HasChildren) "." "Work"`, `* LIST (\HasChildren) "." "Work.Current"`, `* LIST (\HasNoChildren) "." "Work.Current.Mail"`, `* LIST (\HasChildren) "." "projects"`, `* LIST (\HasNoChildren) "." "projects.Mail"`)
+	expect(t, lines.succeed("STATUS Work.Current.Mail (MESSAGES UIDNEXT)"), `* STATUS "Work.Current.Mail" (MESSAGES 1 UIDNEXT 2)`)
+	if content, err := os.ReadFile(filepath.Join(serving.store.directory, "Work.Current.Mail", "1")); err != nil || string(content) != testMessage {
+		t.Errorf("the renamed mailbox's file holds %q, %v", content, err)
+	}
+	for _, name := range []string{"Work.Current.Mail", "Work.Current", "Work", "projects.Mail", "projects", "Trash"} {
+		lines.succeed("DELETE " + name)
+	}
+	if names := fileNames(t, serving.store.directory); !slices.Equal(names, []string{"Archive", "Drafts", "INBOX", "Junk", "Sent"}) {
+		t.Errorf("the data directory holds %v", names)
+	}
+	// A mailbox that takes a deleted one's name takes another UIDVALIDITY.
+	lines.succeed("CREATE Again")
+	first := lines.succeed("STATUS Again (UIDVALIDITY)")
+	lines.succeed("DELETE Again")
+	lines.succeed("CREATE Again")
+	if second := lines.succeed("STATUS Again (UIDVALIDITY)"); second[0] == first[0] {
+		t.Errorf("the mailbox that took a deleted one's name has %q again", second)
+	}
+	// A new process finds the mailboxes that the directory holds and creates each one that its start needs.
+	reopened, err := openStore(serving.store.directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := slices.Sorted(maps.Keys(reopened.mailboxes)); !slices.Equal(names, []string{"Again", "Archive", "Drafts", "INBOX", "Junk", "Sent", "Trash"}) {
+		t.Errorf("the reopened store holds %v", names)
 	}
 }

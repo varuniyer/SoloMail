@@ -36,9 +36,12 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 ## IMAP
 
 - imaild serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does.
-- Its capabilities are `IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ ID ENABLE`. ENABLE answers with an empty ENABLED list.
+- Its capabilities are `IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE CHILDREN SPECIAL-USE ID ENABLE`. ENABLE answers with an empty ENABLED list.
 - LOGIN and AUTHENTICATE with the PLAIN mechanism take the account of the submission listener. Each failed login waits two seconds for its answer, the third one ends the connection, and so does the 31st command before a login.
 - It speaks with `-imap-connections` clients at a time and greets each further one with BYE. A connection ends after `-timeout` without a command before its login, after `-timeout` or 30 minutes afterwards, whichever is longer, and when a literal takes longer than `-message-timeout`.
+- The mailboxes are `INBOX`, the ones that the client creates, and `Archive`, `Drafts`, `Junk`, `Sent`, and `Trash`, which imaild creates at each start and lists with their special-use attributes (RFC 6154). A dot separates the levels of a name. A name holds printable ASCII without `/`, `\`, `*`, and `%`, in at most 255 bytes, with a character on each side of every dot, and `queue` names the queue. CREATE answers NO to every other name.
+- CREATE also creates the mailboxes above a name. DELETE answers NO for `INBOX` and for a mailbox with mailboxes below it. RENAME moves the mailboxes below a name with it and answers NO for `INBOX`. A mailbox that takes a deleted one's name takes a larger UIDVALIDITY.
+- Every mailbox counts as subscribed: LSUB answers as LIST does, and SUBSCRIBE and UNSUBSCRIBE change nothing.
 
 ## Relay
 
@@ -74,7 +77,7 @@ The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl gen
 
 ## Storage
 
-Each mailbox is a directory under the data directory. imaild creates `INBOX`, `Archive`, `Drafts`, `Junk`, `Sent`, and `Trash` at its start. Each message is one file in its mailbox's directory, named by its UID in decimal. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds or the number after the newest UIDVALIDITY of the process, whichever is larger, the UID of the next message, and each message's UID, flags, internal date, and size. UIDs start at 1 and rise with each message. When imaild opens a mailbox, the state keeps the messages whose files the directory holds, and it gains each other file that a UID names, with the file's modification time as the internal date.
+Each mailbox is a directory under the data directory. Each message is one file in its mailbox's directory, named by its UID in decimal. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds or the number after the newest UIDVALIDITY of the process, whichever is larger, the UID of the next message, and each message's UID, flags, internal date, and size. UIDs start at 1 and rise with each message. When imaild opens a mailbox, the state keeps the messages whose files the directory holds, and it gains each other file that a UID names, with the file's modification time as the internal date.
 
 A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state that holds the new message and the next UID, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox. A process that stops after it saved the state leaves a message without a file, which the next opening drops.
 
