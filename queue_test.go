@@ -285,7 +285,7 @@ func TestSavedFailureEndsInANoticeWithoutTheRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := saveJSON(filepath.Join(served.queue.directory, "123.envelope"),
-		envelope{Sender: "me@example.org", Queued: served.clock, Failed: map[string]string{"gone@example.com": "The relay refused the message for this recipient: a saved reply"}}); err != nil {
+		envelope{Sender: "me@example.org", Queued: served.clock, Failed: []failedRecipient{{"gone@example.com", "The relay refused the message for this recipient: a saved reply"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if wait, waits := served.queue.sendDue(); waits {

@@ -91,7 +91,7 @@ func (s *submissionSession) Mail(sender string, _ *smtp.MailOptions) error {
 	if !accepted(s.recipients, sender) {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The MAIL FROM address must be one that this server accepts mail for."}
 	}
-	s.envelope = envelope{Sender: sender, Failed: map[string]string{}}
+	s.envelope = envelope{Sender: sender}
 	return nil
 }
 

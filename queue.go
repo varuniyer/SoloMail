@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +31,12 @@ type envelope struct {
 	Sender     string
 	Recipients []string
 	Queued     time.Time
-	Failed     map[string]string
+	Failed     []failedRecipient
+}
+
+type failedRecipient struct {
+	Recipient string
+	Sentence  string
 }
 
 // A relay is the SMTP server that takes every queued message: its host and port, and the login
@@ -160,9 +164,9 @@ func (q *queue) sendDue() (time.Duration, bool) {
 				switch err := outcomes[recipient]; {
 				case err == nil:
 				case errors.As(err, &reply) && reply.Code/100 == 5:
-					queued.Failed[recipient] = "The relay refused the message for this recipient: " + err.Error()
+					queued.Failed = append(queued.Failed, failedRecipient{recipient, "The relay refused the message for this recipient: " + err.Error()})
 				case age >= lifetime:
-					queued.Failed[recipient] = "imaild offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()
+					queued.Failed = append(queued.Failed, failedRecipient{recipient, "imaild offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()})
 				default:
 					log.Printf("The relay has yet to take the queued message %s: %v", name, err)
 					waiting = append(waiting, recipient)
@@ -215,13 +219,8 @@ func (q *queue) deliverNotice(name string, queued envelope) error {
 		"Date: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
 		"imaild has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",
 		q.hostname, queued.Sender, q.now().Format(time.RFC1123Z), name, q.hostname)
-	recipients := make([]string, 0, len(queued.Failed))
-	for recipient := range queued.Failed {
-		recipients = append(recipients, recipient)
-	}
-	slices.Sort(recipients)
-	for _, recipient := range recipients {
-		notice += recipient + "\r\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(queued.Failed[recipient]) + "\r\n\r\n"
+	for _, failed := range queued.Failed {
+		notice += failed.Recipient + "\r\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(failed.Sentence) + "\r\n\r\n"
 	}
 	inbox, err := q.store.mailbox("INBOX")
 	if err != nil {
