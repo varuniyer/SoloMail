@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,7 +23,7 @@ import (
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
-	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/pbkdf2"
 )
 
 const (
@@ -130,7 +132,11 @@ type submissionServers struct {
 // addresses me@example.org and example.net, with a new data directory and a fake relay that the
 // queue trusts and logs in to.
 func startSubmission(t *testing.T) *submissionServers {
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+	passwordHash, err := hashPassword(testPassword, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := accountOf(testUser, passwordHash)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +158,7 @@ func startSubmission(t *testing.T) *submissionServers {
 	served.queue.now = func() time.Time { return served.clock }
 	key, record := signingKey(t)
 	for index, backend := range []smtp.Backend{
-		&submission{account: account{user: testUser, passwordHash: passwordHash}, recipients: map[string]bool{"me@example.org": true, "example.net": true},
+		&submission{account: account, recipients: map[string]bool{"me@example.org": true, "example.net": true},
 			signing: signing("example.org", "selector", key), queue: served.queue},
 		served.fakeRelay,
 	} {
@@ -379,6 +385,41 @@ func TestSubmittedMessageIsSigned(t *testing.T) {
 	} {
 		if err := verified(t, served.resolver, []byte(changed)).Err; (err == nil) != verifies {
 			t.Errorf("the signature verifies with %v on %q", err, changed)
+		}
+	}
+}
+
+func TestPasswordHash(t *testing.T) {
+	first, err := hashPassword(testPassword, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := hashPassword(testPassword, 2)
+	if err != nil || first == second || !strings.HasPrefix(first, "$pbkdf2-sha256$i=2$") {
+		t.Errorf("two hashes of one password are %q and %q, %v", first, second, err)
+	}
+	// golang.org/x/crypto derives the key of this hash, so the account reads a hash that another implementation made.
+	salt := []byte("a salt of the test")
+	independent := "$pbkdf2-sha256$i=1000$" + base64.RawStdEncoding.EncodeToString(salt) + "$" +
+		base64.RawStdEncoding.EncodeToString(pbkdf2.Key([]byte(testPassword), salt, 1000, 32, sha256.New))
+	for _, hash := range []string{first, second, independent} {
+		hashed, err := accountOf(testUser, hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, login := range []struct {
+			user, password string
+			authenticates  bool
+		}{{testUser, testPassword, true}, {testUser, testPassword + " ", false}, {testUser, "", false}, {"another user", testPassword, false}, {"", testPassword, false}} {
+			if hashed.authenticates(login.user, login.password) != login.authenticates {
+				t.Errorf("the account of %q answered %v to the login %+v", hash, !login.authenticates, login)
+			}
+		}
+	}
+	for _, malformed := range []string{"", "$2a$12$abcdefghijklmnopqrstuuJ7O3bH6yyxGmSuGB8ueQ1V8u0aEWDFm", "$pbkdf2-sha256$i=0$c2FsdA$a2V5", "$pbkdf2-sha256$i=1$c2FsdA$",
+		"$pbkdf2-sha256$i=1$c2FsdA$a2V5$", "$pbkdf2-sha512$i=1$c2FsdA$a2V5", "$pbkdf2-sha256$1$c2FsdA$a2V5", "$pbkdf2-sha256$i=1$c2FsdA==$a2V5", "pbkdf2-sha256$i=1$c2FsdA$a2V5"} {
+		if hashed, err := accountOf(testUser, malformed); err == nil {
+			t.Errorf("accountOf returned %+v for %q", hashed, malformed)
 		}
 	}
 }

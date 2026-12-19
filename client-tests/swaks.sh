@@ -8,9 +8,9 @@ work=$(mktemp -d)
 trap 'kill $server $relay; rm -rf "$work"' EXIT
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
     -keyout "$work/key.pem" -out "$work/certificate.pem" 2> /dev/null
-# The hash's prefix names bcrypt's version 2a and the cost 12.
+# The hash's prefix names its algorithm and its iteration count.
 "$imaild" hash <<< 'a password of the test' > "$work/password-hash"
-test "$(cut -c 1-7 "$work/password-hash")" = '$2a$12$'
+test "$(cut -d '$' -f 1-3 "$work/password-hash")" = '$pbkdf2-sha256$i=600000'
 openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
 # The relay is an imaild whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-password"

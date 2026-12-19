@@ -23,7 +23,7 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 ## Submission
 
 - imaild serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener.
-- It offers AUTH with the PLAIN mechanism through [go-sasl](https://github.com/emersion/go-sasl) for one account, whose name is `-user` and whose password has the bcrypt hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
+- It offers AUTH with the PLAIN mechanism through [go-sasl](https://github.com/emersion/go-sasl) for one account, whose name is `-user` and whose password has the hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
 - The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
 - The message size limit, the recipient limit, and the timeout of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
 - It puts a `Received` header before the message, which holds four things: the server's name, the protocol `ESMTPSA`, the TLS version and cipher suite, and the time.
@@ -52,7 +52,7 @@ imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.
 
 The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
 
-`imaild hash` reads a password from standard input and prints its bcrypt hash with cost 12, which [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto/bcrypt) computes. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Four more flags set its limits and checks:
+`imaild hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Four more flags set its limits and checks:
 
 - `-message-bytes` sets the size that a message must stay below, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.

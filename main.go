@@ -1,6 +1,6 @@
 // The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
 // a file in a mailbox directory under a data directory. It hands that person's own messages from a
-// submission listener to an SMTP relay. "imaild hash" prints the bcrypt hash of a password on standard input.
+// submission listener to an SMTP relay. "imaild hash" prints the hash of a password on standard input.
 package main
 
 import (
@@ -29,7 +29,6 @@ import (
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 	"github.com/emersion/go-smtp"
-	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -346,11 +345,12 @@ func (s *session) Logout() error {
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "hash" {
 		password, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		hash, err := bcrypt.GenerateFromPassword([]byte(strings.TrimRight(password, "\r\n")), 12)
+		// The count is the one that OWASP's Password Storage Cheat Sheet gives for PBKDF2-HMAC-SHA-256.
+		hash, err := hashPassword(strings.TrimRight(password, "\r\n"), 600_000)
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println(string(hash))
+		fmt.Println(hash)
 		return
 	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
@@ -359,7 +359,7 @@ func main() {
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	user := flag.String("user", "", "name of the one user")
-	passwordHashFile := flag.String("password-hash", "", "file that holds the bcrypt hash of the user's password")
+	passwordHashFile := flag.String("password-hash", "", "file that holds the hash of the user's password, as \"imaild hash\" prints it")
 	relayAddress := flag.String("relay", "", "host name and port of the SMTP relay that takes every submitted message over TLS")
 	relayUser := flag.String("relay-user", "", "name that logs in to the relay")
 	relayPasswordFile := flag.String("relay-password", "", "file that holds the password of the relay's login")
@@ -417,7 +417,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	submitting := &submission{account: account{user: *user, passwordHash: bytes.TrimSpace(passwordHash)}, recipients: receiving.recipients,
+	account, err := accountOf(*user, strings.TrimSpace(string(passwordHash)))
+	if err != nil {
+		log.Fatal(err)
+	}
+	submitting := &submission{account: account, recipients: receiving.recipients,
 		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: queue}
 	// go-msgauth signs with an RSA or Ed25519 key and returns an error for a key of another type.
 	trial, err := dkim.NewSigner(submitting.signing)
