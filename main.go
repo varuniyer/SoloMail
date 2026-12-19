@@ -145,9 +145,9 @@ func aligned(authenticated, from string, mode dmarc.AlignmentMode) bool {
 	return organizationalDomain(authenticated) == organizationalDomain(from)
 }
 
-// Data answers after a mailbox holds the message under its Delivered-To headers, a Received
-// header, and an Authentication-Results header that reports the message's SPF, DKIM, and DMARC
-// results. The SPF check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
+// Data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
+// Authentication-Results headers. The last reports the SPF, DKIM, and DMARC results, and the SPF
+// check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
 func (s *session) Data(message io.Reader) error {
 	content, err := io.ReadAll(message)
 	if err != nil {
@@ -210,6 +210,8 @@ func (s *session) Data(message io.Reader) error {
 		switch strings.ToLower(string(bytes.TrimSpace(name))) {
 		case "from":
 			fromValues = append(fromValues, unfolded)
+		case "return-path":
+			dropped = true
 		case "authentication-results":
 			identifier, _, err := authres.Parse(unfolded)
 			dropped = err != nil || strings.EqualFold(identifier, s.connection.Server().Domain)
@@ -278,7 +280,7 @@ func (s *session) Data(message io.Reader) error {
 	state, _ := s.connection.TLSConnectionState()
 	target, err := s.store.mailbox(mailboxName)
 	if err == nil {
-		_, err = target.deliver(io.MultiReader(strings.NewReader(s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
+		_, err = target.deliver(io.MultiReader(strings.NewReader("Return-Path: <"+s.sender+">\r\n"+s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
 			helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
 			authres.Format(s.connection.Server().Domain, results))), &keptFields, bytes.NewReader(afterHeader)))
 	}

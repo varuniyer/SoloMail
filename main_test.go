@@ -255,8 +255,24 @@ func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 			t.Fatalf("after message %d the mailbox holds the UIDs %v", index, uids)
 		}
 		headers := prepended(t, opened, uids[index], message)
-		if deliveredTo := headers[:len(headers)-2]; !slices.Equal(deliveredTo, accepted.deliveredTo) {
+		if deliveredTo := headers[1 : len(headers)-2]; !slices.Equal(deliveredTo, accepted.deliveredTo) {
 			t.Errorf("UID %d begins with %q", uids[index], deliveredTo)
+		}
+	}
+}
+
+func TestReturnPathHoldsTheMailFromAddress(t *testing.T) {
+	address, data, encryption := start(t, fakeResolver{})
+	opened := mailboxNamed(t, data, "INBOX")
+	connection := connect(t, address, encryption, "client.example")
+	kept := "From: someone@example.com\r\nSubject: returned\r\n\r\nReturn-Path: <a.body.line@example.com>\r\n"
+	for index, sender := range []string{"sender@example.com", ""} {
+		message := "Return-Path: <forged@example.com>\r\nRETURN-PATH:\r\n\t<folded@example.com>\r\n" + kept
+		if code := send(t, connection, sender, []string{"me@example.org"}, message); code != 250 {
+			t.Fatalf("the server answered %d for the sender %q", code, sender)
+		}
+		if returnPath := prepended(t, opened, storedUIDs(t, opened)[index], kept)[0]; returnPath != "Return-Path: <"+sender+">" {
+			t.Errorf("the message from %q begins with %q", sender, returnPath)
 		}
 	}
 }
@@ -326,7 +342,7 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 	if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, message); code != 250 {
 		t.Fatalf("the server answered %d", code)
 	}
-	received := prepended(t, opened, storedUIDs(t, opened)[0], message)[1]
+	received := prepended(t, opened, storedUIDs(t, opened)[0], message)[2]
 	date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); ", dialed.LocalAddr(), serverName))
 	stamped, err := time.Parse(time.RFC1123Z, date)
 	if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
@@ -572,7 +588,7 @@ func TestForgedAuthenticationResultsAreRemoved(t *testing.T) {
 		t.Fatalf("the server answered %d", code)
 	}
 	headers := prepended(t, opened, storedUIDs(t, opened)[0], kept+rest)
-	if len(headers) != 3 {
+	if len(headers) != 4 {
 		t.Errorf("the server put %q before the kept fields", headers)
 	}
 	for _, result := range reported(t, headers) {

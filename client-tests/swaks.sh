@@ -29,7 +29,7 @@ test -z "$(ls "$work/data/INBOX")"
 
 send Anyone@Example.NET 'a line from swaks' "${encryption[@]}"
 test "$status" = 0
-test "$(head -n 1 "$work/data/INBOX/1")" = $'Delivered-To: Anyone@Example.NET\r'
+test "$(head -n 2 "$work/data/INBOX/1")" = $'Return-Path: <sender@client.invalid>\r\nDelivered-To: Anyone@Example.NET\r'
 grep -q '^Received: from client.example (127.0.0.1:[0-9]*) by mail.example.org with ESMTPS (TLS' "$work/data/INBOX/1"
 grep -q '^Authentication-Results: mail.example.org; spf=none smtp.mailfrom=client.invalid; dkim=none ; dmarc=none header.from=client.invalid' "$work/data/INBOX/1"
 grep -q 'a line from swaks' "$work/data/INBOX/1"
