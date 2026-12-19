@@ -297,6 +297,8 @@ func main() {
 	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
 	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission over TLS on")
+	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP over TLS on")
+	imapConnections := flag.Int("imap-connections", 50, "number of IMAP clients to speak with at a time")
 	data := flag.String("data", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
@@ -384,6 +386,15 @@ func main() {
 	submissionServing := serving
 	submissionServing.account, submissionServing.newSession = &account, submitting.newSession
 	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
+	imapListener, err := tls.Listen("tcp", *imapListen, encryption)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// RFC 3501 section 5.4 asks for 30 minutes before a logged-in client's connection times out.
+	go func() {
+		log.Fatal((&imapServer{account: &account, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
+			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
+	}()
 	go func() {
 		for {
 			var timer <-chan time.Time

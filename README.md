@@ -1,6 +1,6 @@
 # imaild
 
-imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and hands the messages that its user submits to an SMTP relay. The binary holds imaild's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, SPF, DKIM, and DMARC.
+imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. The binary holds imaild's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, SPF, DKIM, and DMARC.
 
 ## What it serves
 
@@ -33,6 +33,13 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - It signs each message with DKIM, for the domain `-dkim-domain` under the selector `-dkim-selector`, with the RSA or Ed25519 key in the file that `-dkim-key` names, and with relaxed canonicalization of the header and the body. The signature covers the header fields that `signedHeaderNames` in dkim.go lists.
 - It answers 250 once the disk holds the signed message and its envelope in the queue.
 
+## IMAP
+
+- imaild serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does.
+- Its capabilities are `IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ ID ENABLE`. ENABLE answers with an empty ENABLED list.
+- LOGIN and AUTHENTICATE with the PLAIN mechanism take the account of the submission listener. Each failed login waits two seconds for its answer, the third one ends the connection, and so does the 31st command before a login.
+- It speaks with `-imap-connections` clients at a time and greets each further one with BYE. A connection ends after `-timeout` without a command before its login, after `-timeout` or 30 minutes afterwards, whichever is longer, and when a literal takes longer than `-message-timeout`.
+
 ## Relay
 
 - imaild hands every queued message to one SMTP relay, the host and port that `-relay` names, for all of the message's recipients, the addresses that `-recipients` accepts among them. The relay is the one server that imaild sends mail to.
@@ -55,11 +62,13 @@ imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.
 
 The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
 
-`imaild hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Five more flags set its limits and checks:
+`imaild hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. These flags set its limits and checks:
 
 - `-message-bytes` sets the size of the largest message, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.
 - `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
+- `-imap-listen` sets the address of the IMAP listener, and starts at `127.0.0.1:9930`.
+- `-imap-connections` sets the number of IMAP clients at a time, and starts at 50.
 - `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.
 - `-message-timeout` sets the wait for a whole message after DATA, and starts at 30 minutes.
 
@@ -95,6 +104,8 @@ done
 ## Tests
 
 `go test` sends mail to both listeners over loopback with the standard library's `net/smtp` client, with [go-smtp](https://github.com/emersion/go-smtp)'s client, and with lines that the test writes itself, and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS, which a second imaild takes as the first one's relay.
+
+The IMAP tests send each command as lines over loopback, with the cases that a hostile client can send among them. `FuzzParseCommand` gives the command parser generated bytes.
 
 The SPF check runs the 203 cases of the RFC 7208 test suite, release 2014.04, which `testdata/rfc7208-tests.json` holds as JSON under the BSD license in `testdata/rfc7208-tests.LICENSE`. The test also generates 20,000 zones and requires the result that [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/), a module of the test alone, returns for each.
 
