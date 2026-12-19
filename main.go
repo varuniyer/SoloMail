@@ -3,25 +3,30 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"blitiri.com.ar/go/spf"
+	"github.com/emersion/go-msgauth/authres"
 	"github.com/emersion/go-smtp"
 )
 
 // A backend gives each connection a session that delivers to the mailbox. The recipients are
-// the addresses and domains that it accepts mail for, in lower case.
+// the addresses and domains that it accepts mail for, in lower case. The resolver answers the DNS
+// lookups of the checks.
 type backend struct {
 	mailbox    *mailbox
 	recipients map[string]bool
+	resolver   spf.DNSResolver
 }
 
 func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
@@ -29,18 +34,21 @@ func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
 }
 
 // A session's deliveredTo holds one Delivered-To header line for each recipient that it has
-// accepted for the message in progress, with the address as the client wrote it.
+// accepted for the message in progress, with the address as the client wrote it. Its sender is
+// that message's MAIL FROM address.
 type session struct {
 	*backend
 	connection  *smtp.Conn
+	sender      string
 	deliveredTo string
 }
 
 // Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
-func (s *session) Mail(string, *smtp.MailOptions) error {
+func (s *session) Mail(sender string, _ *smtp.MailOptions) error {
 	if _, encrypted := s.connection.TLSConnectionState(); !encrypted {
 		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "Must issue a STARTTLS command first"}
 	}
+	s.sender = sender
 	return nil
 }
 
@@ -54,28 +62,49 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	return nil
 }
 
-// Data answers after the mailbox holds the message under its Delivered-To headers and a Received
-// header, and passes on go-smtp's own refusal of a message. The client chose its HELO name, so the header keeps only the characters
-// of a host name or an address literal.
+// hostCharacters keeps the characters of a host name or an address literal and puts a question
+// mark for every other one, because a client chooses each name that the stored headers quote.
+func hostCharacters(name string) string {
+	return strings.Map(func(character rune) rune {
+		if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]", character) {
+			return character
+		}
+		return '?'
+	}, name)
+}
+
+// Data answers after the mailbox holds the message under its Delivered-To headers, a Received
+// header, and an Authentication-Results header that reports the SPF check of the MAIL FROM domain,
+// or of the HELO name under an empty MAIL FROM. It passes on go-smtp's own refusal of a message.
 func (s *session) Data(message io.Reader) error {
-	state, _ := s.connection.TLSConnectionState()
-	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\n",
-		strings.Map(func(character rune) rune {
-			if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]", character) {
-				return character
-			}
-			return '?'
-		}, s.connection.Hostname()),
-		s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))), message))
-	var refusal *smtp.SMTPError
-	if err == nil || errors.As(err, &refusal) {
+	content, err := io.ReadAll(message)
+	if err != nil {
 		return err
 	}
-	log.Print(err)
-	return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
+	// One deadline covers every lookup, so a slow name server holds a session for 20 seconds at most.
+	lookups, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	helo := hostCharacters(s.connection.Hostname())
+	spfResult, _ := spf.CheckHostWithSender(s.connection.Conn().RemoteAddr().(*net.TCPAddr).IP, s.connection.Hostname(), s.sender, spf.WithResolver(s.resolver), spf.WithContext(lookups))
+	spfReport := &authres.SPFResult{Value: authres.ResultValue(spfResult)}
+	if at := strings.LastIndex(s.sender, "@"); at >= 0 {
+		spfReport.From = hostCharacters(s.sender[at+1:])
+	} else {
+		spfReport.Helo = helo
+	}
+	state, _ := s.connection.TLSConnectionState()
+	_, err = s.mailbox.deliver(strings.NewReader(s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n%s",
+		helo, s.connection.Conn().RemoteAddr(), s.connection.Server().Domain, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
+		authres.Format(s.connection.Server().Domain, []authres.Result{spfReport}), content)))
+	if err != nil {
+		log.Print(err)
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
+	}
+	return nil
 }
 
 func (s *session) Reset() {
+	s.sender = ""
 	s.deliveredTo = ""
 }
 
@@ -106,7 +135,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	receiving := &backend{mailbox: opened, recipients: map[string]bool{}}
+	receiving := &backend{mailbox: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver}
 	for _, recipient := range strings.Split(*recipients, ",") {
 		receiving.recipients[strings.ToLower(strings.TrimSpace(recipient))] = true
 	}

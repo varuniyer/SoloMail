@@ -11,6 +11,7 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - It answers 452 to a recipient past its recipient limit.
 - It answers 421 to a connection that stays idle for its timeout.
 - Each message goes to the INBOX under one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
+- It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds.
 - The server answers 250 once the disk holds the message.
 
 ## Running it
