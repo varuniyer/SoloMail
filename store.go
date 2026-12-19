@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -49,14 +50,29 @@ type mailboxState struct {
 	NextUID     uint32
 }
 
+// incomingPrefix begins the name of a file that holds a delivery in progress.
+const incomingPrefix = ".incoming-"
+
 // openMailbox creates the directory and its state file where either is missing. A new mailbox takes
-// the time of its creation, in seconds, as its UIDVALIDITY.
+// the time of its creation, in seconds, as its UIDVALIDITY. A file that a delivery of an earlier
+// process left unfinished goes, because the store opens a mailbox before it delivers to it.
 func openMailbox(directory string) (*mailbox, error) {
 	opened := &mailbox{directory: directory}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
-	_, err := opened.loadState()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), incomingPrefix) {
+			if err := os.Remove(filepath.Join(directory, entry.Name())); err != nil {
+				return nil, err
+			}
+		}
+	}
+	_, err = opened.loadState()
 	if errors.Is(err, fs.ErrNotExist) {
 		err = opened.saveState(mailboxState{UIDValidity: uint32(time.Now().Unix()), NextUID: 1})
 	}
@@ -105,7 +121,7 @@ func (m *mailbox) saveState(state mailboxState) error {
 // that name. It reserves the UID in the state file before the file takes its name, so a delivery
 // that stops between the two steps leaves a UID that stays unused.
 func (m *mailbox) deliver(message io.Reader) (uint32, error) {
-	temporary, err := os.CreateTemp(m.directory, ".incoming-")
+	temporary, err := os.CreateTemp(m.directory, incomingPrefix)
 	if err != nil {
 		return 0, err
 	}

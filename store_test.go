@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,5 +91,49 @@ func TestFailedDeliveryLeavesNoFile(t *testing.T) {
 	entries, err := os.ReadDir(opened.directory)
 	if err != nil || len(entries) != 1 {
 		t.Errorf("the mailbox holds %v, %v", entries, err)
+	}
+}
+
+func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
+	directory := t.TempDir()
+	opened, err := openMailbox(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, err := opened.deliver(strings.NewReader("a kept message"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A delivery that stops before its rename leaves a file like these two.
+	for _, name := range []string{".incoming-123", ".incoming-456"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("a part of a message"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := opened.loadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openMailbox(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, []string{".imaild.json", "1"}) {
+		t.Errorf("the reopened mailbox holds %v", names)
+	}
+	after, err := reopened.loadState()
+	if err != nil || after != before {
+		t.Errorf("the state went from %+v to %+v, %v", before, after, err)
+	}
+	if content, err := os.ReadFile(reopened.messagePath(uid)); err != nil || string(content) != "a kept message" {
+		t.Errorf("UID %d holds %q, %v", uid, content, err)
 	}
 }

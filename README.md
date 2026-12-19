@@ -38,7 +38,7 @@ imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Four more flags
 
 Each mailbox is a directory under the data directory. imaild creates `INBOX` at its start and `Junk` with the first message that it quarantines. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.
 
-A delivery writes the message to a file in the mailbox's directory whose name starts with a dot and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life.
+A delivery writes the message to a file in the mailbox's directory whose name starts with a dot and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves the dot file behind, and the next process removes each such file when it opens the mailbox.
 
 ## Builds and releases
 
