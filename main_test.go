@@ -35,11 +35,14 @@ const (
 	timeout        = time.Second
 )
 
-// A fakeResolver answers a TXT lookup from its records, reports a temporary failure for each name
-// in failing, and finds nothing in every other lookup.
+// A fakeResolver answers a TXT lookup from its records and an address lookup from its addresses,
+// reports a temporary failure for each name in failing, answers a name in hanging only when the
+// lookup's context ends, and finds nothing in every other lookup.
 type fakeResolver struct {
-	records map[string][]string
-	failing map[string]bool
+	records   map[string][]string
+	addresses map[string][]net.IPAddr
+	failing   map[string]bool
+	hanging   map[string]bool
 }
 
 func (f fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
@@ -57,7 +60,17 @@ func (fakeResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) 
 	return nil, &net.DNSError{Name: name, IsNotFound: true}
 }
 
-func (fakeResolver) LookupIPAddr(_ context.Context, name string) ([]net.IPAddr, error) {
+func (f fakeResolver) LookupIPAddr(lookups context.Context, name string) ([]net.IPAddr, error) {
+	if f.hanging[name] {
+		<-lookups.Done()
+		return nil, lookups.Err()
+	}
+	if f.failing[name] {
+		return nil, &net.DNSError{Name: name, IsTemporary: true}
+	}
+	if addresses, found := f.addresses[name]; found {
+		return addresses, nil
+	}
 	return nil, &net.DNSError{Name: name, IsNotFound: true}
 }
 
@@ -94,7 +107,7 @@ func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
 	}
 	trusted := x509.NewCertPool()
 	trusted.AddCert(certificate)
-	serving := smtp.NewServer(&backend{store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver})
+	serving := smtp.NewServer(&backend{store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}})
 	serving.Domain = serverName
 	serving.MaxMessageBytes = messageBytes
 	serving.MaxRecipients = recipientLimit
@@ -566,5 +579,73 @@ func TestForgedAuthenticationResultsAreRemoved(t *testing.T) {
 		if report, isDMARC := result.(*authres.DMARCResult); isDMARC && report.Value != authres.ResultNone {
 			t.Errorf("the server reported %+v", report)
 		}
+	}
+}
+
+func TestBlocklisted(t *testing.T) {
+	listing := []net.IPAddr{{IP: net.IPv4(127, 0, 0, 2)}}
+	resolver := fakeResolver{
+		addresses: map[string][]net.IPAddr{
+			"2.0.0.127.first.example":  listing,
+			"5.0.0.127.second.example": listing,
+			"1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.first.example": listing,
+			"4.0.0.127.first.example": {{IP: net.IPv4(127, 255, 255, 254)}},
+			"8.0.0.127.first.example": {{IP: net.IPv4(192, 0, 2, 1)}},
+		},
+		failing: map[string]bool{"6.0.0.127.first.example": true},
+		hanging: map[string]bool{"7.0.0.127.first.example": true},
+	}
+	for _, looked := range []struct {
+		peer   string
+		listed bool
+	}{
+		{"127.0.0.2", true},
+		{"2001:db8::1", true},
+		{"127.0.0.3", false},
+		{"127.0.0.4", false},
+		{"127.0.0.5", true},
+		{"127.0.0.6", false},
+		{"127.0.0.7", false},
+		{"127.0.0.8", false},
+	} {
+		lookups, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		began := time.Now()
+		if listed := blocklisted(lookups, resolver, []string{"first.example", "second.example"}, net.ParseIP(looked.peer)); listed != looked.listed {
+			t.Errorf("blocklisted answered %v for %s", listed, looked.peer)
+		}
+		if waited := time.Since(began); waited > time.Second {
+			t.Errorf("the lookups for %s took %v", looked.peer, waited)
+		}
+		cancel()
+	}
+}
+
+func TestListedPeerIsRefused(t *testing.T) {
+	address, data, encryption := start(t, fakeResolver{addresses: map[string][]net.IPAddr{"2.0.0.127.blocklist.example": {{IP: net.IPv4(127, 0, 0, 2)}}}})
+	for _, dialed := range []struct {
+		peer string
+		code int
+	}{{"127.0.0.2", 550}, {"127.0.0.3", 250}} {
+		connected, err := (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(dialed.peer)}}).Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer connected.Close()
+		connection, err := client.NewClient(connected, encryption.ServerName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := connection.StartTLS(encryption); err != nil {
+			t.Fatal(err)
+		}
+		if err := connection.Mail("sender@example.com"); (err == nil) != (dialed.code == 250) {
+			t.Errorf("MAIL from %s got %v", dialed.peer, err)
+		}
+		if code := send(t, connection, "sender@example.com", []string{"me@example.org"}, "From: someone@example.com\r\n\r\n"); code != dialed.code {
+			t.Errorf("the server answered %d to %s", code, dialed.peer)
+		}
+	}
+	if uids := storedUIDs(t, mailboxNamed(t, data, "INBOX")); len(uids) != 1 {
+		t.Errorf("the mailbox holds the UIDs %v", uids)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/mail"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,17 +26,60 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+// lookupTime bounds the DNS lookups of one connection's blocklist check and of one message's
+// checks, so a slow name server holds a session that long at most.
+const lookupTime = 20 * time.Second
+
+// blocklisted tells whether a DNS blocklist zone (RFC 5782) lists the peer: the zone answers the
+// peer's reversed address with an address in 127.0.0.0/8. An answer in 127.255.255.0/24 reports
+// the zone operator's refusal of the query, and it counts like a failed lookup as no listing.
+func blocklisted(lookups context.Context, resolver spf.DNSResolver, blocklists []string, peer net.IP) bool {
+	reversed := ""
+	if ipv4 := peer.To4(); ipv4 != nil {
+		reversed = fmt.Sprintf("%d.%d.%d.%d", ipv4[3], ipv4[2], ipv4[1], ipv4[0])
+	} else {
+		for _, octet := range peer {
+			reversed = fmt.Sprintf("%x.%x.", octet&0xf, octet>>4) + reversed
+		}
+		reversed = strings.TrimSuffix(reversed, ".")
+	}
+	answers := make(chan bool, len(blocklists))
+	for _, zone := range blocklists {
+		go func() {
+			addresses, _ := resolver.LookupIPAddr(lookups, reversed+"."+zone)
+			answers <- slices.ContainsFunc(addresses, func(address net.IPAddr) bool {
+				ipv4 := address.IP.To4()
+				return ipv4 != nil && ipv4[0] == 127 && !(ipv4[1] == 255 && ipv4[2] == 255)
+			})
+		}()
+	}
+	listed := false
+	for range blocklists {
+		listed = <-answers || listed
+	}
+	return listed
+}
+
 // A backend gives each connection a session that delivers to the store's mailboxes. The recipients are
 // the addresses and domains that it accepts mail for, in lower case. The resolver answers the DNS
-// lookups of the checks.
+// lookups of the checks, and the blocklists are the zones that may list a peer.
 type backend struct {
 	store      *store
 	recipients map[string]bool
 	resolver   spf.DNSResolver
+	blocklists []string
 }
 
+// go-smtp asks for a new session at the first EHLO after STARTTLS, so the blocklists answer once
+// for each connection that can send mail.
 func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
-	return &session{backend: b, connection: connection}, nil
+	opened := &session{backend: b, connection: connection}
+	if _, encrypted := connection.TLSConnectionState(); encrypted {
+		lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
+		defer cancel()
+		opened.blocklisted = blocklisted(lookups, b.resolver, b.blocklists, connection.Conn().RemoteAddr().(*net.TCPAddr).IP)
+	}
+	return opened, nil
 }
 
 // A session's deliveredTo holds one Delivered-To header line for each recipient that it has
@@ -46,12 +90,16 @@ type session struct {
 	connection  *smtp.Conn
 	sender      string
 	deliveredTo string
+	blocklisted bool
 }
 
 // Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
 func (s *session) Mail(sender string, _ *smtp.MailOptions) error {
 	if _, encrypted := s.connection.TLSConnectionState(); !encrypted {
 		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "Must issue a STARTTLS command first"}
+	}
+	if s.blocklisted {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "A DNS blocklist that this server consults lists your address."}
 	}
 	s.sender = sender
 	return nil
@@ -105,8 +153,7 @@ func (s *session) Data(message io.Reader) error {
 	if err != nil {
 		return err
 	}
-	// One deadline covers every lookup, so a slow name server holds a session for 20 seconds at most.
-	lookups, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
 	defer cancel()
 	lookupTXT := func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) }
 	helo := hostCharacters(s.connection.Hostname())
@@ -261,12 +308,14 @@ func main() {
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
 	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
+	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	receiving := &backend{store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver}
+	receiving := &backend{store: &store{directory: *data, mailboxes: map[string]*mailbox{}}, recipients: map[string]bool{}, resolver: net.DefaultResolver,
+		blocklists: strings.FieldsFunc(*blocklists, func(character rune) bool { return character == ',' || character == ' ' })}
 	if _, err := receiving.store.mailbox("INBOX"); err != nil {
 		log.Fatal(err)
 	}

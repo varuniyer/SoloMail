@@ -6,12 +6,13 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 
 - imaild listens for SMTP through [go-smtp](https://github.com/emersion/go-smtp) and offers STARTTLS with the certificate it loads at its start.
 - It accepts mail only over TLS: a MAIL command before STARTTLS gets the reply `530 5.7.0 Must issue a STARTTLS command first`.
+- It looks the peer's address up in each DNS blocklist zone (RFC 5782) that `-blocklists` names, once for each connection after STARTTLS and in all zones at once, and answers 550 to MAIL from a listed peer. The reply and the log leave the zones unnamed, so a zone name may hold a private key. A zone lists a peer with an answer in 127.0.0.0/8. Some zone operators answer a query from a cloud provider's resolver with an address in 127.255.255.0/24, and imaild takes that answer, a failed lookup, and a lookup that takes over 20 seconds as an unlisted peer.
 - It accepts a recipient that `-recipients` names by its whole address, and every address at a domain that `-recipients` names, whatever the letters' case. Every other recipient gets a 550 reply, an address at a subdomain of a named domain included.
 - It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
 - It answers 452 to a recipient past its recipient limit.
 - It answers 421 to a connection that stays idle for its timeout.
 - Each stored message begins with one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
-- It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds.
+- It checks SPF (RFC 7208) through [blitiri.com.ar/go/spf](https://blitiri.com.ar/git/r/spf/) for the domain of the MAIL FROM address, or for the HELO name when that address is empty, and reports the result in an `Authentication-Results` header under the `Received` header. The DNS lookups of one message end after 20 seconds as well.
 - It verifies the first ten DKIM signatures (RFC 6376) of a message through [go-msgauth](https://github.com/emersion/go-msgauth) and reports each result in the same header.
 - It answers 550 to a message whose header holds anything other than one `From` header with one address.
 - It evaluates DMARC (RFC 7489) for the domain of that address, with the record that go-msgauth looks up and the organizational domain from [publicsuffix](https://pkg.go.dev/golang.org/x/net/publicsuffix). A subdomain without a record takes its organizational domain's record and that record's subdomain policy. A message passes when SPF or DKIM passes for a domain that the record's alignment modes match with the From domain.
@@ -26,10 +27,11 @@ imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.
     -certificate certificate.pem -key key.pem
 ```
 
-imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Three more flags set its limits:
+imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Four more flags set its limits and checks:
 
 - `-message-bytes` sets the size that a message must stay below, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.
+- `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
 - `-timeout` sets the wait for a client's command or for a reply's write, and starts at five minutes.
 
 ## Storage
