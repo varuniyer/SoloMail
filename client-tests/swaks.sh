@@ -13,8 +13,10 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 "$imaild" hash <<< 'a password of the test' > "$work/password-hash"
 test "$(cut -c 1-7 "$work/password-hash")" = '$2a$12$'
 openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
+# The relay is a closed port, so the submitted message stays in the queue.
+echo 'a password of the relay' > "$work/relay-password"
 "$imaild" -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -user me -password-hash "$work/password-hash" -dkim-domain example.org -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
+    -user me -password-hash "$work/password-hash" -relay localhost:1 -relay-user relay-user -relay-password "$work/relay-password" -dkim-domain example.org -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
 server=$!
 until (exec 3<> /dev/tcp/127.0.0.1/2526) 2> /dev/null; do
     sleep 0.1
@@ -47,7 +49,7 @@ test "$(ls "$work/data/INBOX")" = 1
 swaks --server localhost --port 4651 -4 --tls-on-connect --tls-verify --tls-ca-path "$work/certificate.pem" --auth PLAIN --auth-user me --auth-password 'a password of the test' \
     --from me@example.org --to someone@client.invalid --body 'a submitted line'
 envelope=("$work"/data/queue/*.envelope)
-test "$(< "${envelope[0]}")" = '{"Sender":"me@example.org","Recipients":["someone@client.invalid"]}'
+grep -q '^{"Sender":"me@example.org","Recipients":\["someone@client.invalid"\],' "${envelope[0]}"
 grep -q '^Received: by mail.example.org with ESMTPSA (TLS' "${envelope[0]%.envelope}.message"
 grep -q '^DKIM-Signature: a=ed25519-sha256;' "${envelope[0]%.envelope}.message"
 grep -q ' d=example.org;' "${envelope[0]%.envelope}.message"

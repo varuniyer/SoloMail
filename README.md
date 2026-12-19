@@ -1,6 +1,6 @@
 # imaild
 
-imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and queues the messages that its user submits.
+imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and hands the messages that its user submits to an SMTP relay.
 
 ## What it serves
 
@@ -30,13 +30,23 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - It signs each message with DKIM through go-msgauth, for the domain `-dkim-domain` under the selector `-dkim-selector`, with the RSA or Ed25519 key in the file that `-dkim-key` names, and with relaxed canonicalization of the header and the body. The signature covers the header fields that the `signing` function in submission.go lists.
 - It answers 250 once the disk holds the signed message and its envelope in the queue.
 
+## Relay
+
+- imaild hands every queued message to one SMTP relay, the host and port that `-relay` names, for all of the message's recipients, the addresses that `-recipients` accepts among them. The relay is the one server that imaild sends mail to.
+- Each attempt connects through go-smtp's client with TLS from the first byte and verifies the relay's certificate against the system's roots and the host name in `-relay`. On that verified connection it logs in with `-relay-user` and the password in the file that `-relay-password` names.
+- A 2xx reply to the message ends the queue's work for each recipient that the relay took.
+- Every failure leaves the message queued for another attempt: a refusing reply, a failed connection, a failed TLS handshake, and a refused greeting or login. The waits between the attempts grow with the message's age, and the comment above `firstRetry` in queue.go gives the schedule.
+- imaild saves the envelope without the recipients that the relay took and removes the files of a message that waits for nobody. A process that stops between the relay's reply and the save keeps the message, and the next process offers it again.
+- At its start imaild offers every queued message to the relay.
+
 ## Running it
 
 ```
 imaild hash < password > password-hash
 imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.org, example.net' \
     -certificate certificate.pem -key key.pem -user me -password-hash password-hash \
-    -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem
+    -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem \
+    -relay smtp.example.net:465 -relay-user me@example.org -relay-password relay-password
 ```
 
 The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
@@ -54,7 +64,7 @@ Each mailbox is a directory under the data directory. imaild creates `INBOX` at 
 
 A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox.
 
-The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds the MAIL FROM address and the RCPT addresses as JSON. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
+The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds JSON: the MAIL FROM address, the RCPT addresses that the message still waits to reach, and the time of the submission. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
 
 ## Builds and releases
 
@@ -79,4 +89,4 @@ done
 
 ## Tests
 
-`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS.
+`go test` sends mail to both listeners with the standard library's `net/smtp` client over loopback and reads the mailbox's directory and the queue's. Its relay is a go-smtp server in the test that records each login and each message, and the test sets the queue's clock. `client-tests/swaks.sh` sends mail to the binary with [swaks](https://github.com/jetmore/swaks), in plain text and over STARTTLS, and submits a message with a login over TLS.

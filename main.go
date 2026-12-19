@@ -1,6 +1,6 @@
 // The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
-// a file in a mailbox directory under a data directory. It queues that person's own messages from a
-// submission listener. "imaild hash" reads a password from standard input and prints its bcrypt hash.
+// a file in a mailbox directory under a data directory. It hands that person's own messages from a
+// submission listener to an SMTP relay. "imaild hash" prints the bcrypt hash of a password on standard input.
 package main
 
 import (
@@ -360,6 +360,9 @@ func main() {
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	user := flag.String("user", "", "name of the one user")
 	passwordHashFile := flag.String("password-hash", "", "file that holds the bcrypt hash of the user's password")
+	relayAddress := flag.String("relay", "", "host name and port of the SMTP relay that takes every submitted message over TLS")
+	relayUser := flag.String("relay-user", "", "name that logs in to the relay")
+	relayPasswordFile := flag.String("relay-password", "", "file that holds the password of the relay's login")
 	dkimDomain := flag.String("dkim-domain", "", "domain that signs each submitted message with DKIM")
 	dkimSelector := flag.String("dkim-selector", "", "selector under which the domain publishes the DKIM key")
 	dkimKeyFile := flag.String("dkim-key", "", "file that holds the DKIM private key, RSA or Ed25519, as PKCS #8 in PEM")
@@ -370,7 +373,7 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
+	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -406,17 +409,22 @@ func main() {
 	if !signs {
 		log.Fatal("The file of -dkim-key must hold a key that signs.")
 	}
+	relayPassword, err := os.ReadFile(*relayPasswordFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	queue, err := openQueue(filepath.Join(*data, "queue"), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n")}, *hostname)
+	if err != nil {
+		log.Fatal(err)
+	}
 	submitting := &submission{account: account{user: *user, passwordHash: bytes.TrimSpace(passwordHash)}, recipients: receiving.recipients,
-		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: filepath.Join(*data, "queue")}
+		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: queue}
 	// go-msgauth signs with an RSA or Ed25519 key and returns an error for a key of another type.
 	trial, err := dkim.NewSigner(submitting.signing)
 	if err != nil {
 		log.Fatal(err)
 	}
 	trial.Close()
-	if err := os.MkdirAll(submitting.queue, 0o700); err != nil {
-		log.Fatal(err)
-	}
 	server := smtp.NewServer(receiving)
 	server.Addr = *listen
 	submissionServer := smtp.NewServer(submitting)
@@ -430,5 +438,17 @@ func main() {
 		configured.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
 	}
 	go func() { log.Fatal(submissionServer.ListenAndServeTLS()) }()
+	go func() {
+		for {
+			var timer <-chan time.Time
+			if wait, waits := queue.sendDue(); waits {
+				timer = time.After(wait)
+			}
+			select {
+			case <-queue.added:
+			case <-timer:
+			}
+		}
+	}()
 	log.Fatal(server.ListenAndServe())
 }
