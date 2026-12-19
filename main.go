@@ -22,9 +22,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/emersion/go-msgauth/dmarc"
-	"golang.org/x/net/publicsuffix"
 )
 
 // lookupTime bounds the DNS lookups of one connection's blocklist check and of one message's
@@ -123,25 +120,6 @@ func hostCharacters(name string) string {
 		}
 		return '?'
 	}, name)
-}
-
-// organizationalDomain returns the domain one label below the domain's public suffix, in lower
-// case, or the whole domain when it is a public suffix itself.
-func organizationalDomain(domain string) string {
-	organizational, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(domain))
-	if err != nil {
-		return strings.ToLower(domain)
-	}
-	return organizational
-}
-
-// aligned tells whether DMARC counts a check of the authenticated domain for the From domain: the
-// two are equal under strict alignment and share an organizational domain under relaxed alignment.
-func aligned(authenticated, from string, mode dmarc.AlignmentMode) bool {
-	if mode == dmarc.AlignmentStrict {
-		return strings.EqualFold(authenticated, from)
-	}
-	return organizationalDomain(authenticated) == organizationalDomain(from)
 }
 
 // A headerField is one field of a message's header: its name in lower case, its value without line
@@ -243,44 +221,41 @@ func (s *deliverySession) data(content []byte) *reply {
 
 	mailboxName := "INBOX"
 	dmarcResult := "none"
-	record, err := dmarc.LookupWithOptions(fromDomain, &dmarc.LookupOptions{LookupTXT: lookupTXT})
-	inherited := err == dmarc.ErrNoPolicy && organizationalDomain(fromDomain) != strings.ToLower(fromDomain)
-	if inherited {
-		record, err = dmarc.LookupWithOptions(organizationalDomain(fromDomain), &dmarc.LookupOptions{LookupTXT: lookupTXT})
-	}
-	verdictOpen := dmarc.IsTempFail(err)
-	if err == nil {
-		policy := record.Policy
-		if inherited && record.SubdomainPolicy != "" {
-			policy = record.SubdomainPolicy
-		}
-		spfAligned := aligned(spfDomain, fromDomain, record.SPFAlignment)
-		passes := spfAligned && spfResult == "pass"
-		alignedCheckFailedTemporarily := spfAligned && spfResult == "temperror"
-		for _, verification := range verifications {
-			if aligned(verification.domain, fromDomain, record.DKIMAlignment) {
-				passes = passes || verification.result == "pass"
-				alignedCheckFailedTemporarily = alignedCheckFailedTemporarily || verification.result == "temperror"
+	lookup := dmarcLookup{lookupTXT, map[string]dmarcAnswer{}}
+	lowerCaseFrom := lowerCaseDomain(fromDomain)
+	record, published, verdictOpen := lookup.policyRecord(lowerCaseFrom)
+	if published && record.usable {
+		passes, alignedCheckFailedTemporarily := false, false
+		// consider counts a check's result for the domain that the check authenticated, where the domain is aligned.
+		consider := func(authenticated, result string, strict bool) {
+			if result == "pass" || result == "temperror" {
+				aligned, open := lookup.aligned(lowerCaseDomain(authenticated), lowerCaseFrom, strict)
+				passes = passes || aligned && result == "pass"
+				alignedCheckFailedTemporarily = alignedCheckFailedTemporarily || open || aligned && result == "temperror"
 			}
+		}
+		consider(spfDomain, spfResult, record.strictSPF)
+		for _, verification := range verifications {
+			consider(verification.domain, verification.result, record.strictDKIM)
 		}
 		// A temporary failure of an aligned check leaves the verdict open only where a later pass of
 		// that check would change what happens to the message.
 		switch {
 		case passes:
 			dmarcResult = "pass"
-		case alignedCheckFailedTemporarily && policy == dmarc.PolicyNone:
+		case alignedCheckFailedTemporarily && record.policy == "none":
 			dmarcResult = "temperror"
 		case alignedCheckFailedTemporarily:
 			verdictOpen = true
-		case policy == dmarc.PolicyQuarantine:
+		case record.policy == "quarantine":
 			mailboxName = "Junk"
 			dmarcResult = "fail"
-		case policy == dmarc.PolicyReject:
+		case record.policy == "reject":
 			return &reply{550, "5.7.1 The message fails DMARC, and the policy of its From domain asks to reject it."}
 		default:
 			dmarcResult = "fail"
 		}
-	} else if err != dmarc.ErrNoPolicy {
+	} else if published {
 		dmarcResult = "permerror"
 	}
 	if verdictOpen {

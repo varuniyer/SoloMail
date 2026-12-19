@@ -513,6 +513,8 @@ func TestDMARCDecidesWhatHappensToAMessage(t *testing.T) {
 	}{
 		{"aligned SPF alone", "bounces@reject.example", "reject.example", nil, 250, "INBOX", authres.ResultPass},
 		{"aligned DKIM alone", "bounces@other.example", "reject.example", []string{"reject.example"}, 250, "INBOX", authres.ResultPass},
+		{"a From domain in capitals", "bounces@reject.example", "REJECT.example", nil, 250, "INBOX", authres.ResultPass},
+		{"a From domain in capitals under reject", "bounces@other.example", "REJECT.example", nil, 550, "", ""},
 		{"neither check under reject", "bounces@other.example", "reject.example", nil, 550, "", ""},
 		{"an unaligned DKIM pass under reject", "bounces@other.example", "reject.example", []string{"other.example"}, 550, "", ""},
 		{"neither check under quarantine", "bounces@other.example", "quarantine.example", nil, 250, "Junk", authres.ResultFail},
