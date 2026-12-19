@@ -108,10 +108,15 @@ func (s *session) Mail(sender string, _ *smtp.MailOptions) error {
 	return nil
 }
 
-// go-smtp passes "postmaster" without a domain, which the recipients then name only as a whole.
+// accepted tells whether the recipients name the address as a whole or name its domain, whatever
+// the letters' case. go-smtp passes "postmaster" without a domain, which they then name only as a whole.
+func accepted(recipients map[string]bool, address string) bool {
+	address = strings.ToLower(address)
+	return recipients[address] || recipients[address[strings.LastIndex(address, "@")+1:]]
+}
+
 func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
-	address := strings.ToLower(to)
-	if !s.recipients[address] && !s.recipients[address[strings.LastIndex(address, "@")+1:]] {
+	if !accepted(s.recipients, to) {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "This server holds mail only for the addresses and domains it accepts."}
 	}
 	s.deliveredTo += "Delivered-To: " + to + "\r\n"
@@ -146,6 +151,55 @@ func aligned(authenticated, from string, mode dmarc.AlignmentMode) bool {
 		return strings.EqualFold(authenticated, from)
 	}
 	return organizationalDomain(authenticated) == organizationalDomain(from)
+}
+
+// A headerField is one field of a message's header: its name in lower case, its value without line
+// breaks, and its bytes as they arrived.
+type headerField struct {
+	name  string
+	value string
+	bytes []byte
+}
+
+// splitHeader returns the fields of the message's header and the rest of the message from the
+// header's empty line on. A field is a line with the lines after it that begin with a space or a tab.
+func splitHeader(content []byte) ([]headerField, []byte) {
+	var fields []headerField
+	for len(content) > 0 && content[0] != '\r' && content[0] != '\n' {
+		length := 0
+		for length < len(content) && (length == 0 || content[length] == ' ' || content[length] == '\t') {
+			lineLength := bytes.IndexByte(content[length:], '\n') + 1
+			if lineLength == 0 {
+				lineLength = len(content) - length
+			}
+			length += lineLength
+		}
+		name, value, _ := bytes.Cut(content[:length], []byte(":"))
+		fields = append(fields, headerField{
+			name:  strings.ToLower(string(bytes.TrimSpace(name))),
+			value: strings.NewReplacer("\r", "", "\n", "").Replace(string(value)),
+			bytes: content[:length],
+		})
+		content = content[length:]
+	}
+	return fields, content
+}
+
+// fromAddress returns the address of the From field when the fields hold exactly one From field
+// and that field holds exactly one address.
+func fromAddress(fields []headerField) (string, bool) {
+	var addresses []*mail.Address
+	froms := 0
+	for _, field := range fields {
+		if field.name == "from" {
+			froms++
+			addresses, _ = mail.ParseAddressList(field.value)
+		}
+	}
+	if froms != 1 || len(addresses) != 1 {
+		return "", false
+	}
+	return addresses[0].Address, true
 }
 
 // Data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
@@ -193,45 +247,23 @@ func (s *session) Data(message io.Reader) error {
 		results = append(results, report)
 	}
 
-	// A header field is a line with the lines after it that begin with a space or a tab, and the
-	// header ends at the first empty line.
-	var fromValues []string
+	fields, afterHeader := splitHeader(content)
 	var keptFields bytes.Buffer
-	afterHeader := content
-	for len(afterHeader) > 0 && afterHeader[0] != '\r' && afterHeader[0] != '\n' {
-		length := 0
-		for length < len(afterHeader) && (length == 0 || afterHeader[length] == ' ' || afterHeader[length] == '\t') {
-			lineLength := bytes.IndexByte(afterHeader[length:], '\n') + 1
-			if lineLength == 0 {
-				lineLength = len(afterHeader) - length
-			}
-			length += lineLength
-		}
-		name, value, _ := bytes.Cut(afterHeader[:length], []byte(":"))
-		unfolded := strings.NewReplacer("\r", "", "\n", "").Replace(string(value))
-		dropped := false
-		switch strings.ToLower(string(bytes.TrimSpace(name))) {
-		case "from":
-			fromValues = append(fromValues, unfolded)
-		case "return-path":
-			dropped = true
-		case "authentication-results":
-			identifier, _, err := authres.Parse(unfolded)
+	for _, field := range fields {
+		dropped := field.name == "return-path"
+		if field.name == "authentication-results" {
+			identifier, _, err := authres.Parse(field.value)
 			dropped = err != nil || strings.EqualFold(identifier, s.connection.Server().Domain)
 		}
 		if !dropped {
-			keptFields.Write(afterHeader[:length])
+			keptFields.Write(field.bytes)
 		}
-		afterHeader = afterHeader[length:]
 	}
-	var fromAddresses []*mail.Address
-	if len(fromValues) == 1 {
-		fromAddresses, _ = mail.ParseAddressList(fromValues[0])
-	}
-	if len(fromAddresses) != 1 {
+	from, found := fromAddress(fields)
+	if !found {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "The message must carry exactly one From header that holds exactly one address."}
 	}
-	fromDomain := fromAddresses[0].Address[strings.LastIndex(fromAddresses[0].Address, "@")+1:]
+	fromDomain := from[strings.LastIndex(from, "@")+1:]
 
 	mailboxName := "INBOX"
 	dmarcReport := &authres.DMARCResult{Value: authres.ResultNone, From: hostCharacters(fromDomain)}

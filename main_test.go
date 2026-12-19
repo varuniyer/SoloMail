@@ -665,3 +665,66 @@ func TestListedPeerIsRefused(t *testing.T) {
 		t.Errorf("the mailbox holds the UIDs %v", uids)
 	}
 }
+
+func TestAccepted(t *testing.T) {
+	recipients := map[string]bool{"me@example.org": true, "example.net": true, "postmaster": true}
+	for address, accepts := range map[string]bool{
+		"me@example.org":     true,
+		"ME@Example.Org":     true,
+		"anyone@example.net": true,
+		"Anyone@EXAMPLE.NET": true,
+		"postmaster":         true,
+		"other@example.org":  false,
+		"me@sub.example.net": false,
+		"example.net":        true,
+		"example.org":        false,
+		"":                   false,
+	} {
+		if accepted(recipients, address) != accepts {
+			t.Errorf("accepted answered %v for %q", !accepts, address)
+		}
+	}
+}
+
+func TestSplitHeader(t *testing.T) {
+	type field struct{ name, value, bytes string }
+	for _, split := range []struct {
+		message     string
+		fields      []field
+		afterHeader string
+	}{
+		{"From: a@example.com\r\nSUBJECT:\r\n\tfolded\r\n over three lines\r\n\r\nFrom: a body line\r\n",
+			[]field{{"from", " a@example.com", "From: a@example.com\r\n"}, {"subject", "\tfolded over three lines", "SUBJECT:\r\n\tfolded\r\n over three lines\r\n"}},
+			"\r\nFrom: a body line\r\n"},
+		{"To : b@example.com\nNo colon\n\nbody", []field{{"to", " b@example.com", "To : b@example.com\n"}, {"no colon", "", "No colon\n"}}, "\nbody"},
+		{"Subject: an unfinished line", []field{{"subject", " an unfinished line", "Subject: an unfinished line"}}, ""},
+		{"\r\nA body alone.\r\n", nil, "\r\nA body alone.\r\n"},
+		{"", nil, ""},
+	} {
+		var fields []field
+		returned, afterHeader := splitHeader([]byte(split.message))
+		for _, found := range returned {
+			fields = append(fields, field{found.name, found.value, string(found.bytes)})
+		}
+		if !slices.Equal(fields, split.fields) || string(afterHeader) != split.afterHeader {
+			t.Errorf("splitHeader returned %q and %q for %q", fields, afterHeader, split.message)
+		}
+	}
+}
+
+func TestFromAddress(t *testing.T) {
+	for header, address := range map[string]string{
+		"From: a@example.com\r\n":                                    "a@example.com",
+		"To: b@example.com\r\nFROM: Someone\r\n <A@Example.com>\r\n": "A@Example.com",
+		"From: a@example.com, b@example.com\r\n":                     "",
+		"From: a@example.com\r\nFrom: a@example.com\r\n":             "",
+		"From: a@example.com\r\nFrom: unreadable\r\n":                "",
+		"From: unreadable\r\n":                                       "",
+		"Sender: a@example.com\r\n":                                  "",
+	} {
+		fields, _ := splitHeader([]byte(header))
+		if from, found := fromAddress(fields); from != address || found != (address != "") {
+			t.Errorf("fromAddress returned %q, %v for %q", from, found, header)
+		}
+	}
+}
