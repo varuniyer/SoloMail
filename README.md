@@ -1,6 +1,6 @@
 # imaild
 
-imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and hands the messages that its user submits to an SMTP relay.
+imaild is a mail server for one person's mailbox, written in Go. The name stands for "individual mail daemon". Today it receives mail over SMTP, stores each message as a file, and hands the messages that its user submits to an SMTP relay. The binary holds imaild's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, SPF, DKIM, and DMARC.
 
 ## What it serves
 
