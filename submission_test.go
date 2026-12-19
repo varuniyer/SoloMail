@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 	"golang.org/x/crypto/bcrypt"
@@ -24,10 +27,10 @@ const (
 	testPassword = "a password of the test"
 )
 
-// startSubmission serves submission on a loopback port over TLS for the test's user, with
-// me@example.org and example.net as imaild's own addresses. It returns the listener's address, the
-// queue's directory, and a client's TLS settings that trust the listener's certificate alone.
-func startSubmission(t *testing.T) (string, string, *tls.Config) {
+// startSubmission serves submission on a loopback port over TLS for the test's user and the
+// addresses me@example.org and example.net. It returns the listener's address, the queue's directory,
+// a client's TLS settings that trust the listener, and a resolver that publishes its DKIM key.
+func startSubmission(t *testing.T) (string, string, *tls.Config, fakeResolver) {
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -38,13 +41,15 @@ func startSubmission(t *testing.T) (string, string, *tls.Config) {
 		t.Fatal(err)
 	}
 	queue := t.TempDir()
-	serving := smtp.NewServer(&submission{account: account{user: testUser, passwordHash: passwordHash}, recipients: map[string]bool{"me@example.org": true, "example.net": true}, queue: queue})
+	key, record := signingKey(t)
+	serving := smtp.NewServer(&submission{account: account{user: testUser, passwordHash: passwordHash}, recipients: map[string]bool{"me@example.org": true, "example.net": true},
+		signing: signing("example.org", "selector", key), queue: queue})
 	serving.Domain = serverName
 	serving.MaxMessageBytes = messageBytes
 	serving.ReadTimeout = timeout
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
-	return listener.Addr().String(), queue, &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}
+	return listener.Addr().String(), queue, &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}, fakeResolver{records: map[string][]string{"selector._domainkey.example.org": {record}}}
 }
 
 // connectSubmission returns a connection to the submission listener that gave the HELO name
@@ -82,7 +87,7 @@ func fileNames(t *testing.T, directory string) []string {
 }
 
 func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
-	address, queue, encryption := startSubmission(t)
+	address, queue, encryption, _ := startSubmission(t)
 	connection := connectSubmission(t, address, encryption)
 	if offered, mechanisms := connection.Extension("AUTH"); !offered || mechanisms != "PLAIN" {
 		t.Errorf("the listener offers AUTH %q, %v", mechanisms, offered)
@@ -113,8 +118,9 @@ func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	received, found := strings.CutSuffix(string(content), "\r\n"+message)
-	if !found {
+	beforeMessage, found := strings.CutSuffix(string(content), message)
+	received, signature, _ := strings.Cut(beforeMessage, "\r\n")
+	if !found || !strings.HasPrefix(signature, "DKIM-Signature: ") {
 		t.Fatalf("the queue holds the message %q", content)
 	}
 	// The whole header names the server, the protocol, the TLS session, and the time.
@@ -129,7 +135,7 @@ func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
 }
 
 func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
-	address, queue, encryption := startSubmission(t)
+	address, queue, encryption, _ := startSubmission(t)
 	for _, login := range []struct{ identity, user, password string }{
 		{"", testUser, testPassword},
 		{"", testUser, "another password"},
@@ -170,7 +176,7 @@ func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
 }
 
 func TestSubmissionTakesImaildsOwnSendersAlone(t *testing.T) {
-	address, queue, encryption := startSubmission(t)
+	address, queue, encryption, _ := startSubmission(t)
 	connection := connectSubmission(t, address, encryption)
 	for _, submitted := range []struct {
 		sender string
@@ -198,7 +204,7 @@ func TestSubmissionTakesImaildsOwnSendersAlone(t *testing.T) {
 }
 
 func TestSubmissionListenerSpeaksTLSFromTheFirstByte(t *testing.T) {
-	address, _, _ := startSubmission(t)
+	address, _, _, _ := startSubmission(t)
 	connection, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -210,5 +216,52 @@ func TestSubmissionListenerSpeaksTLSFromTheFirstByte(t *testing.T) {
 	connection.SetReadDeadline(time.Now().Add(timeout))
 	if reply, err := io.ReadAll(connection); err != nil || len(reply) != 0 {
 		t.Errorf("the listener answered %q to a plain text EHLO, %v", reply, err)
+	}
+}
+
+// verified returns the result of the one DKIM signature that the message must carry.
+func verified(t *testing.T, resolver fakeResolver, message []byte) *dkim.Verification {
+	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(message), &dkim.VerifyOptions{
+		LookupTXT: func(name string) ([]string, error) { return resolver.LookupTXT(context.Background(), name) },
+	})
+	if err != nil || len(verifications) != 1 {
+		t.Fatalf("the message carries the signatures %+v, %v", verifications, err)
+	}
+	return verifications[0]
+}
+
+func TestSubmittedMessageIsSigned(t *testing.T) {
+	address, queue, encryption, resolver := startSubmission(t)
+	message := "From: Me <me@example.org>\r\nTo: someone@example.com\r\nCc: other@example.com\r\nSubject: signed\r\nDate: Sat, 19 Dec 2026 10:00:00 +0000\r\n" +
+		"Message-ID: <1@example.org>\r\nX-Unsigned: first\r\n\r\nA line of text.\r\n"
+	if code := send(t, connectSubmission(t, address, encryption), "me@example.org", []string{"someone@example.com"}, message); code != 250 {
+		t.Fatalf("the listener answered %d", code)
+	}
+	content, err := os.ReadFile(filepath.Join(queue, fileNames(t, queue)[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verification := verified(t, resolver, content)
+	if verification.Err != nil || verification.Domain != "example.org" {
+		t.Errorf("the signature of %s verifies with %v", verification.Domain, verification.Err)
+	}
+	for name, signatures := range map[string]int{"From": 2, "To": 1, "Cc": 1, "Subject": 1, "Date": 1, "Message-ID": 1, "Reply-To": 1, "X-Unsigned": 0} {
+		if listed := len(slices.DeleteFunc(slices.Clone(verification.HeaderKeys), func(key string) bool { return !strings.EqualFold(key, name) })); listed != signatures {
+			t.Errorf("the signature lists %s %d times", name, listed)
+		}
+	}
+	// The signature covers a field that it names, the body, and the absence of a second From field
+	// and of a Reply-To field, and it leaves any other field free to change.
+	for changed, verifies := range map[string]bool{
+		strings.Replace(string(content), "X-Unsigned: first", "X-Unsigned: second", 1):                                             true,
+		strings.Replace(string(content), "Subject: signed", "Subject: changed", 1):                                                 false,
+		strings.Replace(string(content), "Cc: other@example.com\r\n", "", 1):                                                       false,
+		strings.Replace(string(content), "A line of text.", "Another line of text.", 1):                                            false,
+		strings.Replace(string(content), "From: Me <me@example.org>", "From: another@example.com\r\nFrom: Me <me@example.org>", 1): false,
+		strings.Replace(string(content), "Subject: signed", "Reply-To: another@example.com\r\nSubject: signed", 1):                 false,
+	} {
+		if err := verified(t, resolver, []byte(changed)).Err; (err == nil) != verifies {
+			t.Errorf("the signature verifies with %v on %q", err, changed)
+		}
 	}
 }

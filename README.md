@@ -27,15 +27,19 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
 - The message size limit, the recipient limit, and the timeout of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
 - It puts a `Received` header before the message, which holds four things: the server's name, the protocol `ESMTPSA`, the TLS version and cipher suite, and the time.
-- It answers 250 once the disk holds the message and its envelope in the queue.
+- It signs each message with DKIM through go-msgauth, for the domain `-dkim-domain` under the selector `-dkim-selector`, with the RSA or Ed25519 key in the file that `-dkim-key` names, and with relaxed canonicalization of the header and the body. The signature covers the header fields that the `signing` function in submission.go lists.
+- It answers 250 once the disk holds the signed message and its envelope in the queue.
 
 ## Running it
 
 ```
 imaild hash < password > password-hash
 imaild -data /var/lib/imaild -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -certificate certificate.pem -key key.pem -user me -password-hash password-hash
+    -certificate certificate.pem -key key.pem -user me -password-hash password-hash \
+    -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem
 ```
+
+The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
 
 `imaild hash` reads a password from standard input and prints its bcrypt hash with cost 12, which [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto/bcrypt) computes. imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. Four more flags set its limits and checks:
 
@@ -50,7 +54,7 @@ Each mailbox is a directory under the data directory. imaild creates `INBOX` at 
 
 A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state with the next UID raised, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox.
 
-The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header, and the file that ends in `.envelope` holds the MAIL FROM address and the RCPT addresses as JSON. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
+The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds the MAIL FROM address and the RCPT addresses as JSON. imaild syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
 
 ## Builds and releases
 

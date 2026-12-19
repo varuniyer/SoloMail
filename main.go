@@ -7,7 +7,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -357,6 +360,9 @@ func main() {
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	user := flag.String("user", "", "name of the one user")
 	passwordHashFile := flag.String("password-hash", "", "file that holds the bcrypt hash of the user's password")
+	dkimDomain := flag.String("dkim-domain", "", "domain that signs each submitted message with DKIM")
+	dkimSelector := flag.String("dkim-selector", "", "selector under which the domain publishes the DKIM key")
+	dkimKeyFile := flag.String("dkim-key", "", "file that holds the DKIM private key, RSA or Ed25519, as PKCS #8 in PEM")
 	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
@@ -364,7 +370,7 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *certificateFile == "" || *keyFile == "" {
+	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -384,7 +390,30 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	submitting := &submission{account: account{user: *user, passwordHash: bytes.TrimSpace(passwordHash)}, recipients: receiving.recipients, queue: filepath.Join(*data, "queue")}
+	dkimKeyPEM, err := os.ReadFile(*dkimKeyFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	dkimKeyBlock, _ := pem.Decode(dkimKeyPEM)
+	if dkimKeyBlock == nil {
+		log.Fatal("The file of -dkim-key must hold a private key in PEM.")
+	}
+	parsedKey, err := x509.ParsePKCS8PrivateKey(dkimKeyBlock.Bytes)
+	if err != nil {
+		log.Fatal(err)
+	}
+	dkimKey, signs := parsedKey.(crypto.Signer)
+	if !signs {
+		log.Fatal("The file of -dkim-key must hold a key that signs.")
+	}
+	submitting := &submission{account: account{user: *user, passwordHash: bytes.TrimSpace(passwordHash)}, recipients: receiving.recipients,
+		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: filepath.Join(*data, "queue")}
+	// go-msgauth signs with an RSA or Ed25519 key and returns an error for a key of another type.
+	trial, err := dkim.NewSigner(submitting.signing)
+	if err != nil {
+		log.Fatal(err)
+	}
+	trial.Close()
 	if err := os.MkdirAll(submitting.queue, 0o700); err != nil {
 		log.Fatal(err)
 	}
