@@ -135,17 +135,26 @@ func storedUIDs(t *testing.T, stored *mailbox) []uint32 {
 
 func TestAcceptedRecipientsReachTheInbox(t *testing.T) {
 	address, opened, encryption := start(t)
-	for index, recipients := range [][]string{{"me@example.org"}, {"anyone@example.net"}, {"ME@Example.Org", "other@EXAMPLE.net"}} {
+	connection := connect(t, address, encryption)
+	for index, accepted := range []struct {
+		recipients []string
+		headers    string
+	}{
+		{[]string{"me@example.org"}, "Delivered-To: me@example.org\r\n"},
+		{[]string{"any.local-part@example.net"}, "Delivered-To: any.local-part@example.net\r\n"},
+		{[]string{"ME@Example.Org", "other@EXAMPLE.net"}, "Delivered-To: ME@Example.Org\r\nDelivered-To: other@EXAMPLE.net\r\n"},
+	} {
 		message := "Subject: message " + strconv.Itoa(index) + "\r\n\r\nA line of text.\r\n"
-		if code := send(t, connect(t, address, encryption), recipients, message); code != 250 {
-			t.Fatalf("the server answered %d for %v", code, recipients)
+		if code := send(t, connection, accepted.recipients, message); code != 250 {
+			t.Fatalf("the server answered %d for %v", code, accepted.recipients)
 		}
 		uids := storedUIDs(t, opened)
 		if len(uids) != index+1 || index > 0 && uids[index] <= uids[index-1] {
 			t.Fatalf("after message %d the mailbox holds the UIDs %v", index, uids)
 		}
 		content, err := os.ReadFile(opened.messagePath(uids[index]))
-		if _, afterReceived, _ := strings.Cut(string(content), "\r\n"); err != nil || afterReceived != message {
+		received, found := strings.CutPrefix(string(content), accepted.headers+"Received: ")
+		if _, afterReceived, _ := strings.Cut(received, "\r\n"); err != nil || !found || afterReceived != message {
 			t.Errorf("UID %d holds %q, %v", uids[index], content, err)
 		}
 	}
@@ -216,7 +225,8 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	received, _, _ := strings.Cut(string(content), "\r\n")
+	_, received, _ := strings.Cut(string(content), "\r\n")
+	received, _, _ = strings.Cut(received, "\r\n")
 	date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); ", dialed.LocalAddr(), serverName))
 	stamped, err := time.Parse(time.RFC1123Z, date)
 	if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {

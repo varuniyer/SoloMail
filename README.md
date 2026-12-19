@@ -6,11 +6,11 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 
 - imaild listens for SMTP through [go-smtp](https://github.com/emersion/go-smtp) and offers STARTTLS with the certificate it loads at its start.
 - It accepts mail only over TLS: a MAIL command before STARTTLS gets the reply `530 5.7.0 Must issue a STARTTLS command first`.
-- It accepts a message for each recipient that `-recipients` names, by its whole address or by its domain, whatever the letters' case. Every other recipient gets a 550 reply.
+- It accepts a recipient that `-recipients` names by its whole address, and every address at a domain that `-recipients` names, whatever the letters' case. Every other recipient gets a 550 reply, an address at a subdomain of a named domain included.
 - It advertises its message size limit through SIZE and answers 552 to a message that reaches it.
 - It answers 452 to a recipient past its recipient limit.
 - It answers 421 to a connection that stays idle for its timeout.
-- Each message goes to the INBOX under a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
+- Each message goes to the INBOX under one `Delivered-To` header for each accepted recipient, which holds the address as the client wrote it, and a `Received` header. The header names the client's HELO name, the peer's address and port, the server's name, the TLS version and cipher suite, and the time.
 - The server answers 250 once the disk holds the message.
 
 ## Running it

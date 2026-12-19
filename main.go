@@ -28,9 +28,12 @@ func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
 	return &session{backend: b, connection: connection}, nil
 }
 
+// A session's deliveredTo holds one Delivered-To header line for each recipient that it has
+// accepted for the message in progress, with the address as the client wrote it.
 type session struct {
 	*backend
-	connection *smtp.Conn
+	connection  *smtp.Conn
+	deliveredTo string
 }
 
 // Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
@@ -47,15 +50,16 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	if !s.recipients[address] && !s.recipients[address[strings.LastIndex(address, "@")+1:]] {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "This server holds mail only for the addresses and domains it accepts."}
 	}
+	s.deliveredTo += "Delivered-To: " + to + "\r\n"
 	return nil
 }
 
-// Data answers after the mailbox holds the message under a Received header, and passes on go-smtp's
-// own refusal of a message. The client chose its HELO name, so the header keeps only the characters
+// Data answers after the mailbox holds the message under its Delivered-To headers and a Received
+// header, and passes on go-smtp's own refusal of a message. The client chose its HELO name, so the header keeps only the characters
 // of a host name or an address literal.
 func (s *session) Data(message io.Reader) error {
 	state, _ := s.connection.TLSConnectionState()
-	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\n",
+	_, err := s.mailbox.deliver(io.MultiReader(strings.NewReader(s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\n",
 		strings.Map(func(character rune) rune {
 			if strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:[]", character) {
 				return character
@@ -71,7 +75,9 @@ func (s *session) Data(message io.Reader) error {
 	return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
 }
 
-func (s *session) Reset() {}
+func (s *session) Reset() {
+	s.deliveredTo = ""
+}
 
 func (s *session) Logout() error {
 	return nil
