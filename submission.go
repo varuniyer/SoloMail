@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -17,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/emersion/go-msgauth/dkim"
 )
 
 // An account is the name of imaild's one user and the PBKDF2-HMAC-SHA-256 hash of that user's
@@ -61,26 +58,11 @@ func (a account) authenticates(user, password string) bool {
 	return subtle.ConstantTimeCompare([]byte(user), []byte(a.user)) == 1 && err == nil && subtle.ConstantTimeCompare(key, a.key) == 1
 }
 
-// signing returns the options of the DKIM signature that a submitted message gets. The signature
-// covers each named header field once, and a name whose field is absent or that stands twice makes
-// a field that joins the message later break the signature (RFC 6376 section 5.4).
-func signing(domain, selector string, key crypto.Signer) *dkim.SignOptions {
-	return &dkim.SignOptions{
-		Domain:                 domain,
-		Selector:               selector,
-		Signer:                 key,
-		HeaderCanonicalization: dkim.CanonicalizationRelaxed,
-		BodyCanonicalization:   dkim.CanonicalizationRelaxed,
-		HeaderKeys: []string{"From", "From", "Reply-To", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
-			"MIME-Version", "Content-Type", "Content-Transfer-Encoding"},
-	}
-}
-
 // A submission gives each connection of the submission listener a session that signs and queues
 // the account's messages. The recipients are the addresses and domains that imaild accepts mail for.
 type submission struct {
 	recipients map[string]bool
-	signing    *dkim.SignOptions
+	signer     dkimSigner
 	queue      *queue
 }
 
@@ -120,7 +102,7 @@ func (s *submissionSession) data(content []byte) *reply {
 	if bytes.ContainsAny(bytes.ReplaceAll(content, []byte("\r\n"), nil), "\r\n") {
 		return &reply{550, "5.6.0 Each line of the message must end with CRLF, and a CR or an LF must stand nowhere else."}
 	}
-	fields, _ := splitHeader(content)
+	fields, afterHeader := splitHeader(content)
 	from, found := fromAddress(fields)
 	if !found {
 		return fromRefusal
@@ -129,19 +111,14 @@ func (s *submissionSession) data(content []byte) *reply {
 		return &reply{550, "5.7.1 The From header's address must be one that this server accepts mail for."}
 	}
 	state := s.connection.tlsState
-	signatureWriter, err := dkim.NewSigner(s.signing)
-	if err == nil {
-		if _, err = signatureWriter.Write(content); err == nil {
-			err = signatureWriter.Close()
-		}
-	}
+	signatureField, err := s.signer.signatureField(fields, afterHeader, time.Now())
 	var messageFile *os.File
 	if err == nil {
 		messageFile, err = os.CreateTemp(s.queue.directory, "*.message")
 	}
 	if err == nil {
 		err = writeAndSync(messageFile, io.MultiReader(strings.NewReader(fmt.Sprintf("Received: by %s with ESMTPSA (%s %s); %s\r\n",
-			s.queue.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))+signatureWriter.Signature()), bytes.NewReader(content)))
+			s.queue.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))+signatureField), bytes.NewReader(content)))
 		if err == nil {
 			s.envelope.Queued = s.queue.now()
 			err = saveJSON(strings.TrimSuffix(messageFile.Name(), ".message")+".envelope", s.envelope)

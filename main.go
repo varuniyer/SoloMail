@@ -11,7 +11,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 	"golang.org/x/net/publicsuffix"
 )
@@ -214,30 +212,18 @@ func (s *deliverySession) data(content []byte) *reply {
 	}
 	spfResult := checkSPF(lookups, s.resolver, s.connection.peer.IP, s.connection.helo, s.sender[:max(at, 0)], spfDomain)
 	results := []authenticationResult{{"spf", spfResult, []authenticationProperty{spfProperty}}}
-	// go-msgauth verifies the first ten signatures, which bounds the work that one message asks for.
-	verifications, err := dkim.VerifyWithOptions(bytes.NewReader(content), &dkim.VerifyOptions{
-		LookupTXT:        lookupTXT,
-		MaxVerifications: 10,
-	})
-	if err != nil && !errors.Is(err, dkim.ErrTooManySignatures) {
+	fields, afterHeader := splitHeader(content)
+	// A message that ends inside its header has no body for a signature to cover.
+	var verifications []dkimVerification
+	if len(afterHeader) == 0 {
 		results = append(results, authenticationResult{method: "dkim", result: "permerror"})
-	} else if len(verifications) == 0 {
+	} else if verifications = verifyDKIM(lookupTXT, fields, afterHeader, time.Now()); len(verifications) == 0 {
 		results = append(results, authenticationResult{method: "dkim", result: "none"})
 	}
 	for _, verification := range verifications {
-		report := authenticationResult{"dkim", "fail", []authenticationProperty{{"header.d", hostCharacters(verification.Domain)}}}
-		switch {
-		case verification.Err == nil:
-			report.result = "pass"
-		case dkim.IsTempFail(verification.Err):
-			report.result = "temperror"
-		case dkim.IsPermFail(verification.Err):
-			report.result = "permerror"
-		}
-		results = append(results, report)
+		results = append(results, authenticationResult{"dkim", verification.result, []authenticationProperty{{"header.d", hostCharacters(verification.domain)}}})
 	}
 
-	fields, afterHeader := splitHeader(content)
 	var keptFields bytes.Buffer
 	for _, field := range fields {
 		dropped := field.name == "return-path"
@@ -272,9 +258,9 @@ func (s *deliverySession) data(content []byte) *reply {
 		passes := spfAligned && spfResult == "pass"
 		alignedCheckFailedTemporarily := spfAligned && spfResult == "temperror"
 		for _, verification := range verifications {
-			if aligned(verification.Domain, fromDomain, record.DKIMAlignment) {
-				passes = passes || verification.Err == nil
-				alignedCheckFailedTemporarily = alignedCheckFailedTemporarily || dkim.IsTempFail(verification.Err)
+			if aligned(verification.domain, fromDomain, record.DKIMAlignment) {
+				passes = passes || verification.result == "pass"
+				alignedCheckFailedTemporarily = alignedCheckFailedTemporarily || verification.result == "temperror"
 			}
 		}
 		// A temporary failure of an aligned check leaves the verdict open only where a later pass of
@@ -404,13 +390,11 @@ func main() {
 		log.Fatal(err)
 	}
 	submitting := &submission{recipients: receiving.recipients,
-		signing: signing(*dkimDomain, *dkimSelector, dkimKey), queue: queue}
-	// go-msgauth signs with an RSA or Ed25519 key and returns an error for a key of another type.
-	trial, err := dkim.NewSigner(submitting.signing)
-	if err != nil {
+		signer: dkimSigner{*dkimDomain, *dkimSelector, dkimKey}, queue: queue}
+	// A signature of an empty message shows at the start whether the key is of a type that signs DKIM.
+	if _, err := submitting.signer.signatureField(nil, nil, time.Now()); err != nil {
 		log.Fatal(err)
 	}
-	trial.Close()
 	encryption := &tls.Config{Certificates: []tls.Certificate{certificate}}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {

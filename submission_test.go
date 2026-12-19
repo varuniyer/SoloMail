@@ -158,7 +158,7 @@ func startSubmission(t *testing.T) *submissionServers {
 	served.queue.now = func() time.Time { return served.clock }
 	key, record := signingKey(t)
 	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account,
-		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signing: signing("example.org", "selector", key), queue: served.queue}).newSession}
+		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signer: dkimSigner{"example.org", "selector", key}, queue: served.queue}).newSession}
 	go serving.serve(listeners[0])
 	t.Cleanup(func() { listeners[0].Close() })
 	relaying := smtp.NewServer(served.fakeRelay)
