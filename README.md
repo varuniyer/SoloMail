@@ -34,6 +34,12 @@ imaild serves SMTP on `127.0.0.1:2525`, which `-listen` changes. Four more flags
 - `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
 - `-timeout` sets the wait for a client's command or for a reply's write, and starts at five minutes.
 
+`imaild hash` reads a password from standard input and prints its bcrypt hash with cost 12, which [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto/bcrypt) computes:
+
+```
+imaild hash < password > password-hash
+```
+
 ## Storage
 
 Each mailbox is a directory under the data directory. imaild creates `INBOX` at its start and `Junk` with the first message that it quarantines. Each message is one file in its mailbox's directory, named by its UID in decimal, and the file's modification time is the time of its delivery. The directory's `.imaild.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds, and the UID of the next message. UIDs start at 1 and rise with each delivery.

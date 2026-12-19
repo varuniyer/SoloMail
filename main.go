@@ -1,8 +1,10 @@
 // The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
-// a file in the INBOX directory under a data directory.
+// a file in the INBOX directory under a data directory. "imaild hash" reads a password from standard
+// input and prints its bcrypt hash.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -23,6 +25,7 @@ import (
 	"github.com/emersion/go-msgauth/dkim"
 	"github.com/emersion/go-msgauth/dmarc"
 	"github.com/emersion/go-smtp"
+	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -301,6 +304,15 @@ func (s *session) Logout() error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "hash" {
+		password, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		hash, err := bcrypt.GenerateFromPassword([]byte(strings.TrimRight(password, "\r\n")), 12)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(string(hash))
+		return
+	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
 	data := flag.String("data", "", "directory that holds the mailboxes")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")

@@ -38,4 +38,9 @@ grep -q 'a line from swaks' "$work/data/INBOX/1"
 send other@example.org 'a refused line' "${encryption[@]}"
 test "$status" = 24
 test "$(ls "$work/data/INBOX")" = 1
-echo "swaks delivered one message over STARTTLS and was refused two"
+
+# The hash's prefix names bcrypt's version 2a and the cost 12.
+hash=$("$imaild" hash <<< 'a password of the test')
+test "${hash:0:7}" = '$2a$12$'
+test "${#hash}" = 60
+echo "swaks delivered one message over STARTTLS and was refused two, and imaild hashed a password"
