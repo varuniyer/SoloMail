@@ -22,7 +22,12 @@ import (
 	"github.com/emersion/go-smtp"
 )
 
-const serverName = "mail.example.org"
+const (
+	serverName     = "mail.example.org"
+	messageBytes   = 1000
+	recipientLimit = 3
+	timeout        = time.Second
+)
 
 // start serves a new data directory on a loopback port, for the address me@example.org and the
 // domain example.net, with a certificate made for the listener's IP address. It returns the
@@ -58,6 +63,9 @@ func start(t *testing.T) (string, *mailbox, *x509.CertPool) {
 	trusted.AddCert(certificate)
 	serving := smtp.NewServer(&backend{mailbox: opened, recipients: map[string]bool{"me@example.org": true, "example.net": true}})
 	serving.Domain = serverName
+	serving.MaxMessageBytes = messageBytes
+	serving.MaxRecipients = recipientLimit
+	serving.ReadTimeout = timeout
 	serving.TLSConfig = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{encoded}, PrivateKey: key}}}
 	go serving.Serve(listener)
 	t.Cleanup(func() { serving.Close() })
@@ -195,5 +203,49 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 		if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
 			t.Errorf("the message begins with %q, %v", received, err)
 		}
+	}
+}
+
+func TestMessageSizeLimit(t *testing.T) {
+	address, opened, _ := start(t)
+	connection := connect(t, address)
+	if _, advertised := connection.Extension("SIZE"); advertised != strconv.Itoa(messageBytes) {
+		t.Errorf("the server advertises the size %q", advertised)
+	}
+	if code := send(t, connection, []string{"me@example.org"}, strings.Repeat("a", messageBytes-3)+"\r\n"); code != 250 {
+		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes-1)
+	}
+	if code := send(t, connect(t, address), []string{"me@example.org"}, strings.Repeat("a", messageBytes-2)+"\r\n"); code != 552 {
+		t.Errorf("the server answered %d for a message of %d bytes", code, messageBytes)
+	}
+	entries, err := os.ReadDir(opened.directory)
+	if err != nil || len(entries) != 2 {
+		t.Errorf("the mailbox directory holds %v, %v", entries, err)
+	}
+}
+
+func TestRecipientLimit(t *testing.T) {
+	address, opened, _ := start(t)
+	recipients := slices.Repeat([]string{"me@example.org"}, recipientLimit)
+	if code := send(t, connect(t, address), recipients, "Subject: at the limit\r\n\r\n"); code != 250 {
+		t.Errorf("the server answered %d for %d recipients", code, recipientLimit)
+	}
+	if code := send(t, connect(t, address), append(recipients, "me@example.org"), "Subject: over the limit\r\n\r\n"); code != 452 {
+		t.Errorf("the server answered %d for %d recipients", code, recipientLimit+1)
+	}
+	if uids := storedUIDs(t, opened); len(uids) != 1 {
+		t.Errorf("the mailbox holds the UIDs %v", uids)
+	}
+}
+
+func TestIdleConnectionEnds(t *testing.T) {
+	address, _, _ := start(t)
+	connection := connect(t, address)
+	connected := time.Now()
+	if _, _, err := connection.Text.ReadCodeLine(421); err != nil {
+		t.Fatal(err)
+	}
+	if idle := time.Since(connected); idle < timeout {
+		t.Errorf("the server ended the connection after %v", idle)
 	}
 }

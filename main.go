@@ -83,6 +83,9 @@ func main() {
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
+	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes that a message must stay below")
+	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
+	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply")
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
@@ -103,6 +106,10 @@ func main() {
 	server := smtp.NewServer(receiving)
 	server.Addr = *listen
 	server.Domain = *hostname
+	server.MaxMessageBytes = *messageBytes
+	server.MaxRecipients = *recipientLimit
+	server.ReadTimeout = *timeout
+	server.WriteTimeout = *timeout
 	server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}}
 	log.Fatal(server.ListenAndServe())
 }
