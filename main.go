@@ -79,7 +79,7 @@ type backend struct {
 // go-smtp asks for a new session at the first EHLO after STARTTLS, so the blocklists answer once
 // for each connection that can send mail.
 func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
-	opened := &session{backend: b, connection: connection}
+	opened := &deliverySession{backend: b, connection: connection}
 	if _, encrypted := connection.TLSConnectionState(); encrypted {
 		lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
 		defer cancel()
@@ -88,10 +88,10 @@ func (b *backend) NewSession(connection *smtp.Conn) (smtp.Session, error) {
 	return opened, nil
 }
 
-// A session's deliveredTo holds one Delivered-To header line for each recipient that it has
+// A deliverySession's deliveredTo holds one Delivered-To header line for each recipient that it has
 // accepted for the message in progress, with the address as the client wrote it. Its sender is
 // that message's MAIL FROM address.
-type session struct {
+type deliverySession struct {
 	*backend
 	connection  *smtp.Conn
 	sender      string
@@ -100,7 +100,7 @@ type session struct {
 }
 
 // Mail admits a message only on a connection that STARTTLS has encrypted, with RFC 3207's reply.
-func (s *session) Mail(sender string, _ *smtp.MailOptions) error {
+func (s *deliverySession) Mail(sender string, _ *smtp.MailOptions) error {
 	if _, encrypted := s.connection.TLSConnectionState(); !encrypted {
 		return &smtp.SMTPError{Code: 530, EnhancedCode: smtp.EnhancedCode{5, 7, 0}, Message: "Must issue a STARTTLS command first"}
 	}
@@ -118,7 +118,7 @@ func accepted(recipients map[string]bool, address string) bool {
 	return recipients[address] || recipients[address[strings.LastIndex(address, "@")+1:]]
 }
 
-func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
+func (s *deliverySession) Rcpt(to string, _ *smtp.RcptOptions) error {
 	if !accepted(s.recipients, to) {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "This server holds mail only for the addresses and domains it accepts."}
 	}
@@ -210,7 +210,7 @@ var fromRefusal = &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 
 // Data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
 // Authentication-Results headers. The last reports the SPF, DKIM, and DMARC results, and the SPF
 // check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
-func (s *session) Data(message io.Reader) error {
+func (s *deliverySession) Data(message io.Reader) error {
 	content, err := io.ReadAll(message)
 	if err != nil {
 		return err
@@ -333,12 +333,12 @@ func (s *session) Data(message io.Reader) error {
 
 var storeFailure = &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 3, 0}, Message: "The server failed to store the message."}
 
-func (s *session) Reset() {
+func (s *deliverySession) Reset() {
 	s.sender = ""
 	s.deliveredTo = ""
 }
 
-func (s *session) Logout() error {
+func (s *deliverySession) Logout() error {
 	return nil
 }
 
