@@ -44,6 +44,12 @@ jobs:
           "$RUNNER_TOOL_CACHE/Python/$newest/x64/bin/python3" -m venv "$RUNNER_TEMP/python-checks"
           "$RUNNER_TEMP/python-checks/bin/pip" install ruff
           "$RUNNER_TEMP/python-checks/bin/ruff" format --check client-tests
+      - name: Fail when the newest basedpyright reports an error or a warning in client-tests, with SpamBayes's source on its path.
+        run: |
+          "$RUNNER_TEMP/python-checks/bin/pip" install basedpyright
+          client-tests/fetch-spambayes.sh "$RUNNER_TEMP/spambayes"
+          python=$(command -v python3)
+          PYTHONPATH="$RUNNER_TEMP/spambayes/spambayes" "$RUNNER_TEMP/python-checks/bin/basedpyright" --warnings --pythonpath "$python" --project client-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined

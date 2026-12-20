@@ -1,2 +1,5 @@
+[tool.basedpyright]
+typeCheckingMode = "all"
+
 [tool.ruff]
 line-length = 100
