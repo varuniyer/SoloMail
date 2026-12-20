@@ -110,6 +110,14 @@ type viewedMessage struct {
 	changes uint64
 }
 
+// A fetchItem is one data item of a FETCH command. name is the item's name in upper case, or
+// "BODY[" for a section of the message, which the response gives under the label.
+type fetchItem struct {
+	name, label, section string
+	peek, partial        bool
+	first, count         int64
+}
+
 // serveConnection speaks IMAP with one client until either side ends the connection. The capacity
 // of connections is the number of clients that the server speaks with at a time.
 func (s *imapServer) serveConnection(socket *tls.Conn) {
@@ -234,6 +242,23 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 		selected.state.Messages = kept
 		return selected.saveState()
 	}
+	// positions returns the places in the view of the messages that the set names, by UID or by
+	// sequence number, and false for a sequence number that the view lacks.
+	positions := func(set []numberRange, byUID bool) ([]int, bool) {
+		var named []int
+		for position, viewed := range view {
+			number, largest := uint32(position+1), uint32(len(view))
+			if byUID {
+				number, largest = viewed.uid, view[len(view)-1].uid
+			}
+			if inSet(set, number, largest) {
+				named = append(named, position)
+			}
+		}
+		return named, byUID || !slices.ContainsFunc(set, func(element numberRange) bool {
+			return len(view) == 0 || int(element.first) > len(view) || int(element.last) > len(view)
+		})
+	}
 	// storableFlags returns the flags that the arguments name, the system flags in the case of RFC
 	// 3501, and false for a flag that a client cannot set.
 	storableFlags := func(given []argument) ([]string, bool) {
@@ -317,7 +342,7 @@ commands:
 		// answer ends the command. Before it, a client with a selected mailbox learns what has changed there.
 		answer := func(status, text string) {
 			if selected != nil {
-				report(byUID || !slices.Contains([]string{"STORE"}, verb))
+				report(byUID || !slices.Contains([]string{"FETCH", "STORE"}, verb))
 			}
 			fmt.Fprintf(writer, "%s %s %s\r\n", tag, status, text)
 		}
@@ -354,7 +379,7 @@ commands:
 		case !authenticated && !slices.Contains(commandsBeforeLogin, verb):
 			answer("BAD", "Before the login this server takes "+strings.Join(commandsBeforeLogin, ", ")+".")
 			continue
-		case selected == nil && slices.Contains([]string{"CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "UID EXPUNGE", "STORE", "UID STORE"}, verb):
+		case selected == nil && slices.Contains([]string{"CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "UID EXPUNGE", "FETCH", "UID FETCH", "STORE", "UID STORE"}, verb):
 			answer("BAD", "The command works on a selected mailbox.")
 			continue
 		}
@@ -721,26 +746,14 @@ commands:
 				break
 			}
 			set, isSet := parseSet(arguments[0].text)
-			// named holds the places in the view of the messages that the set names.
-			var named []int
-			for position, viewed := range view {
-				number, largest := uint32(position+1), uint32(len(view))
-				if byUID {
-					number, largest = viewed.uid, view[len(view)-1].uid
-				}
-				if inSet(set, number, largest) {
-					named = append(named, position)
-				}
-			}
+			named, inView := positions(set, byUID)
 			operation, silent := strings.CutSuffix(strings.ToUpper(arguments[1].text), ".SILENT")
 			flagArguments := arguments[2:]
 			if len(flagArguments) == 1 && flagArguments[0].list != nil {
 				flagArguments = flagArguments[0].list
 			}
 			flags, valid := storableFlags(flagArguments)
-			if !isSet || !valid || !byUID && slices.ContainsFunc(set, func(element numberRange) bool {
-				return len(view) == 0 || int(element.first) > len(view) || int(element.last) > len(view)
-			}) || !slices.Contains([]string{"FLAGS", "+FLAGS", "-FLAGS"}, operation) {
+			if !isSet || !inView || !valid || !slices.Contains([]string{"FLAGS", "+FLAGS", "-FLAGS"}, operation) {
 				outsideGrammar()
 				break
 			}
@@ -798,6 +811,148 @@ commands:
 			default:
 				answer("OK", "The messages carry their new flags.")
 			}
+		case "FETCH", "UID FETCH":
+			if len(arguments) != 2 {
+				outsideGrammar()
+				break
+			}
+			set, isSet := parseSet(arguments[0].text)
+			named, inView := positions(set, byUID)
+			itemArguments := arguments[1].list
+			if itemArguments == nil {
+				// A name outside of a list is one item or stands for several (RFC 3501 section 6.4.5).
+				itemArguments = []argument{arguments[1]}
+				const fast = "FLAGS INTERNALDATE RFC822.SIZE"
+				const all = fast + " ENVELOPE"
+				if expansion, isMacro := map[string]string{"FAST": fast, "ALL": all, "FULL": all + " BODY"}[strings.ToUpper(arguments[1].text)]; isMacro {
+					itemArguments = nil
+					for _, name := range strings.Fields(expansion) {
+						itemArguments = append(itemArguments, argument{text: name})
+					}
+				}
+			}
+			items := []fetchItem{}
+			if byUID {
+				items = append(items, fetchItem{name: "UID"})
+			}
+			for _, itemArgument := range itemArguments {
+				item := fetchItem{name: strings.ToUpper(itemArgument.text)}
+				// The groups of an item that names a section are ".PEEK", the section specifier, and the
+				// first byte and the byte count of a partial fetch.
+				groups := regexp.MustCompile(`(?is)^BODY(\.PEEK)?\[(.*)\](?:<([0-9]+)\.([0-9]+)>)?$`).FindStringSubmatch(itemArgument.text)
+				switch item.name {
+				case "UID":
+					if byUID {
+						continue
+					}
+				case "FLAGS", "INTERNALDATE", "RFC822.SIZE", "ENVELOPE", "BODY", "BODYSTRUCTURE":
+				case "RFC822":
+					item = fetchItem{name: "BODY[", label: "RFC822"}
+				case "RFC822.HEADER":
+					item = fetchItem{name: "BODY[", label: "RFC822.HEADER", section: "HEADER", peek: true}
+				case "RFC822.TEXT":
+					item = fetchItem{name: "BODY[", label: "RFC822.TEXT", section: "TEXT"}
+				default:
+					if groups == nil {
+						isSet = false
+						continue
+					}
+					_, valid := entity{}.section(groups[2])
+					isSet = isSet && valid
+					item = fetchItem{name: "BODY[", label: "BODY[" + groups[2] + "]", section: groups[2], peek: groups[1] != "", partial: groups[3] != ""}
+					if item.partial {
+						var firstErr, countErr error
+						item.first, firstErr = strconv.ParseInt(groups[3], 10, 64)
+						item.count, countErr = strconv.ParseInt(groups[4], 10, 64)
+						item.label += "<" + groups[3] + ">"
+						isSet = isSet && firstErr == nil && countErr == nil && item.count > 0
+					}
+				}
+				items = append(items, item)
+			}
+			if !isSet || !inView || len(items) == 0 {
+				outsideGrammar()
+				break
+			}
+			// A message that another session has removed is skipped, so fetched and paths hold an
+			// entry for each other message, and present holds its place in the view.
+			var fetched []storedMessage
+			var paths []string
+			var present []int
+			selected.mutex.Lock()
+			for _, position := range named {
+				if index, found := selected.find(view[position].uid); found {
+					fetched, paths, present = append(fetched, selected.state.Messages[index]), append(paths, selected.messagePath(view[position].uid)), append(present, position)
+				}
+			}
+			selected.mutex.Unlock()
+			var read []uint32
+			for index, stored := range fetched {
+				needsContent := slices.ContainsFunc(items, func(item fetchItem) bool {
+					return slices.Contains([]string{"ENVELOPE", "BODY", "BODYSTRUCTURE", "BODY["}, item.name)
+				})
+				var root entity
+				if needsContent {
+					// A message whose file another session has removed is skipped.
+					content, err := os.ReadFile(paths[index])
+					if err != nil {
+						continue
+					}
+					root = parseEntity(content, "text/plain", 0)
+				}
+				var data []string
+				for _, item := range items {
+					switch item.name {
+					case "UID":
+						data = append(data, fmt.Sprintf("UID %d", stored.UID))
+					case "FLAGS":
+						announce(stored.Flags)
+						data = append(data, "FLAGS ("+strings.Join(stored.Flags, " ")+")")
+					case "INTERNALDATE":
+						data = append(data, stored.InternalDate.Format(`INTERNALDATE "02-Jan-2006 15:04:05 -0700"`))
+					case "RFC822.SIZE":
+						data = append(data, fmt.Sprintf("RFC822.SIZE %d", stored.Size))
+					case "ENVELOPE":
+						data = append(data, "ENVELOPE "+imapEnvelope(root.fields))
+					case "BODY", "BODYSTRUCTURE":
+						data = append(data, item.name+" "+bodyStructure(root, item.name == "BODYSTRUCTURE"))
+					default:
+						section, _ := root.section(item.section)
+						if item.partial {
+							section = section[min(item.first, int64(len(section))):]
+							section = section[:min(item.count, int64(len(section)))]
+						}
+						data = append(data, fmt.Sprintf("%s {%d}\r\n%s", item.label, len(section), section))
+						if !item.peek && !readOnly && !hasFlag(stored.Flags, `\Seen`) && !slices.Contains(read, stored.UID) {
+							read = append(read, stored.UID)
+						}
+					}
+				}
+				untagged("%d FETCH (%s)", present[index]+1, strings.Join(data, " "))
+				if needsContent && !flush() {
+					return
+				}
+			}
+			// A fetch of a section outside of BODY.PEEK sets the \Seen flag, which the report before the answer tells the client.
+			var err error
+			if len(read) > 0 {
+				selected.mutex.Lock()
+				for _, uid := range read {
+					if index, found := selected.find(uid); found {
+						stored := &selected.state.Messages[index]
+						selected.changes++
+						stored.Flags, stored.changes = append(slices.Clone(stored.Flags), `\Seen`), selected.changes
+					}
+				}
+				err = selected.saveState()
+				selected.mutex.Unlock()
+			}
+			if err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to store the \\Seen flag.")
+				break
+			}
+			answer("OK", "These are the messages' data.")
 		default:
 			answer("BAD", "This server takes the commands of IMAP4rev1 and of its capabilities.")
 		}

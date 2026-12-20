@@ -546,6 +546,168 @@ func TestIMAPSelectReportsTheMailbox(t *testing.T) {
 	expect(t, lines.succeed("CHECK"))
 }
 
+func TestIMAPFetchReturnsEachItem(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for index := range 4 {
+		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", `\Draft \Seen`}[index], index+1, len(testMessage), testMessage))
+	}
+	lines.succeed("SELECT INBOX")
+	lines.succeed(`UID STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.succeed("EXPUNGE")
+	expect(t, lines.succeed("FETCH 1:* (UID FLAGS)"), `* 1 FETCH (UID 1 FLAGS (\Seen))`, "* 2 FETCH (UID 3 FLAGS ($Label))", `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
+	expect(t, lines.succeed("FETCH 3:2 UID"), "* 2 FETCH (UID 3)", "* 3 FETCH (UID 4)")
+	expect(t, lines.succeed("FETCH *,1 UID"), "* 1 FETCH (UID 1)", "* 3 FETCH (UID 4)")
+	expect(t, lines.succeed("UID FETCH 2:3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))")
+	expect(t, lines.succeed("UID FETCH 9:* (FLAGS UID)"), `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
+	expect(t, lines.succeed("UID FETCH 2 FLAGS"))
+	expect(t, lines.succeed("FETCH 2 FAST"), fmt.Sprintf(`* 2 FETCH (FLAGS ($Label) INTERNALDATE "03-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)))
+	envelope := `ENVELOPE ("Wed, 04 Mar 2026 05:06:07 +0100" "a test" (("Someone" NIL "someone" "example.com")) (("Someone" NIL "someone" "example.com")) (("Someone" NIL "someone" "example.com")) ((NIL NIL "me" "example.org")) NIL NIL NIL "<1@example.com>")`
+	expect(t, lines.succeed("FETCH 1 ALL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s)`, len(testMessage), envelope))
+	expect(t, lines.succeed("FETCH 1 FULL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s BODY ("text" "plain" NIL NIL NIL "7BIT" 17 1))`, len(testMessage), envelope))
+	expect(t, lines.succeed("FETCH 1 BODYSTRUCTURE"), `* 1 FETCH (BODYSTRUCTURE ("text" "plain" NIL NIL NIL "7BIT" 17 1 NIL NIL NIL NIL))`)
+	header, text, _ := strings.Cut(testMessage, "\r\n\r\n")
+	header += "\r\n\r\n"
+	literal := func(content string) string { return fmt.Sprintf("{%d}\r\n%s", len(content), content) }
+	expect(t, lines.succeed("FETCH 1 (BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[2])"),
+		"* 1 FETCH (BODY[] "+literal(testMessage)+" BODY[HEADER] "+literal(header)+" BODY[TEXT] "+literal(text)+" BODY[1] "+literal(text)+" BODY[1.MIME] "+literal(header)+" BODY[2] {0}\r\n)")
+	expect(t, lines.succeed("FETCH 1 (RFC822.HEADER body.peek[header.fields (subject DATE)] BODY.PEEK[HEADER.FIELDS.NOT (From To Subject Date)])"),
+		"* 1 FETCH (RFC822.HEADER "+literal(header)+" BODY[header.fields (subject DATE)] "+literal("Subject: a test\r\nDate: Wed, 04 Mar 2026 05:06:07 +0100\r\n\r\n")+" BODY[HEADER.FIELDS.NOT (From To Subject Date)] "+literal("Message-ID: <1@example.com>\r\n\r\n")+")")
+	expect(t, lines.succeed("FETCH 1 (BODY.PEEK[]<0.4> BODY.PEEK[TEXT]<2.6> BODY.PEEK[TEXT]<10.100> BODY.PEEK[TEXT]<100.5> BODY.PEEK[TEXT]<9223372036854775807.9223372036854775807> BODY.PEEK[TEXT]<1.9223372036854775807>)"),
+		"* 1 FETCH (BODY[]<0> {4}\r\nFrom BODY[TEXT]<2> {6}\r\nline o BODY[TEXT]<10> {7}\r\ntext.\r\n BODY[TEXT]<100> {0}\r\n BODY[TEXT]<9223372036854775807> {0}\r\n BODY[TEXT]<1> {16}\r\n line of text.\r\n)")
+	for _, malformed := range []string{
+		"FETCH 4 FLAGS", "FETCH 0 FLAGS", "FETCH 1:0 FLAGS", "FETCH 1, FLAGS", "FETCH a FLAGS", "FETCH 1 OTHER", "FETCH 1 ()", "FETCH 1", "FETCH 1 FLAGS UID", "FETCH 1 (FLAGS (UID))",
+		"FETCH 1 BODY[OTHER]", "FETCH 1 BODY[MIME]", "FETCH 1 BODY[0]", "FETCH 1 BODY[1.OTHER]", "FETCH 1 BODY[HEADER.FIELDS]", "FETCH 1 BODY[HEADER.FIELDS subject]", "FETCH 1 BODY[TEXT (a)]",
+		"FETCH 1 BODY[]<0>", "FETCH 1 BODY[]<0.0>", "FETCH 1 BODY[]<a.1>", "FETCH 1 BODY[]<99999999999999999999.1>", "FETCH 1 BODY[", "FETCH 4294967296 FLAGS", "FETCH +1 FLAGS", "FETCH -1 FLAGS",
+		"FETCH 1 BODY[" + strings.Repeat("1.", 30) + "1]",
+	} {
+		lines.answered(malformed, "BAD")
+	}
+	// A UID or a UID range that the mailbox lacks names no message.
+	expect(t, lines.succeed("UID FETCH 100:200,4294967295 FLAGS"))
+}
+
+func TestIMAPFetchOfASectionSetsTheSeenFlag(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	lines.appendMessage("INBOX", "", testMessage)
+	lines.succeed("EXAMINE INBOX")
+	lines.succeed("FETCH 1 BODY[]")
+	lines.succeed("SELECT INBOX")
+	for _, peeking := range []string{"BODY.PEEK[]", "RFC822.HEADER", "ENVELOPE", "BODYSTRUCTURE", "RFC822.SIZE"} {
+		if responses := lines.succeed("FETCH 1 " + peeking); len(responses) != 1 {
+			t.Errorf("the fetch of %s got %q", peeking, responses)
+		}
+	}
+	expect(t, lines.succeed("FETCH 1 FLAGS"), "* 1 FETCH (FLAGS ())")
+	if responses := lines.succeed("FETCH 1 RFC822.TEXT"); len(responses) != 2 || responses[1] != `* 1 FETCH (UID 1 FLAGS (\Seen))` {
+		t.Errorf("the first fetch of the text got %q", responses)
+	}
+	if responses := lines.succeed("FETCH 1 (BODY[1] RFC822)"); len(responses) != 1 {
+		t.Errorf("the second fetch of the text got %q", responses)
+	}
+}
+
+func TestIMAPFetchAnswersForMalformedMail(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	nested := ""
+	for range 2 * entityDepth {
+		nested += "Content-Type: message/rfc822\r\n\r\n"
+	}
+	malformed := []string{
+		"no header at all",
+		"\r\n",
+		"From: <<<\r\nTo: unclosed \"quote\r\nDate: never\r\nSubject: \xff\xfe \"quoted\" \\ back\r\nContent-Type: ///\r\n\r\nbody",
+		"Content-Type: multipart/mixed\r\n\r\n--\r\nno boundary parameter\r\n",
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\nno delimiter line\r\n",
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nan open part",
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b--\r\n",
+		"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n--b\r\n--b--\r\n",
+		"Content-Type: multipart/mixed; boundary=\"\"\r\n\r\n--\r\n----\r\n",
+		"Content-Type: message/rfc822\r\n\r\n",
+		"Content-Type: text/plain; charset=\"unclosed\r\nContent-Disposition: ; =\r\nContent-Transfer-Encoding: \x01\r\n\r\nbody",
+		nested + "Subject: deep\r\n\r\nbody",
+		"From: a@example.com\nSubject: bare line feeds\n\nbody\n",
+		"From: =?utf-8?q?=FF=FE?= <a@example.com>, (comment) <>, group: b@example.com;\r\n\r\n",
+	}
+	for _, content := range malformed {
+		lines.appendMessage("INBOX", "", content)
+	}
+	lines.succeed("SELECT INBOX")
+	responses := lines.succeed("FETCH 1:* (ENVELOPE BODY BODYSTRUCTURE BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[1.1.1.1] BODY.PEEK[1.HEADER] BODY.PEEK[1.TEXT] BODY.PEEK[HEADER.FIELDS (From)])")
+	if len(responses) != len(malformed) {
+		t.Fatalf("the fetch got %d responses for %d messages", len(responses), len(malformed))
+	}
+	for index, response := range responses {
+		// The response holds the message whole, and its lists close as often as they open outside of strings.
+		if !strings.Contains(response, fmt.Sprintf("BODY[] {%d}\r\n%s BODY[HEADER] {", len(malformed[index]), malformed[index])) {
+			t.Errorf("message %d came back as %q", index+1, response)
+		}
+		structure, _, _ := strings.Cut(response, " BODY[] {")
+		depth, inString := 0, false
+		for position := 0; position < len(structure); position++ {
+			switch character := structure[position]; {
+			case !inString && character == '{':
+				closing := strings.Index(structure[position:], "}\r\n")
+				size, err := strconv.Atoi(structure[position+1 : position+max(closing, 1)])
+				if closing < 0 || err != nil {
+					t.Fatalf("message %d has a broken literal in %q", index+1, structure)
+				}
+				position += closing + 2 + size
+			case inString && character == '\\':
+				position++
+			case character == '"':
+				inString = !inString
+			case !inString && character == '(':
+				depth++
+			case !inString && character == ')':
+				depth--
+			}
+		}
+		if depth != 1 || inString {
+			t.Errorf("message %d has the unbalanced structure %q", index+1, structure)
+		}
+	}
+}
+
+func TestIMAPStoreChangesFlags(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for range 3 {
+		lines.appendMessage("INBOX", "", testMessage)
+	}
+	lines.succeed("SELECT INBOX")
+	expect(t, lines.succeed(`STORE 1:2 +FLAGS (\Seen $Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, `* 1 FETCH (UID 1 FLAGS (\Seen $Label))`, `* 2 FETCH (UID 2 FLAGS (\Seen $Label))`)
+	expect(t, lines.succeed(`STORE 2 +FLAGS \seen \FLAGGED $label`), `* 2 FETCH (UID 2 FLAGS (\Seen $Label \Flagged))`)
+	expect(t, lines.succeed(`STORE 2 -FLAGS (\Seen $LABEL \Draft)`), `* 2 FETCH (UID 2 FLAGS (\Flagged))`)
+	expect(t, lines.succeed(`UID STORE 3 FLAGS (\Answered \Deleted)`), `* 3 FETCH (UID 3 FLAGS (\Answered \Deleted))`)
+	expect(t, lines.succeed(`STORE 3 FLAGS ()`), `* 3 FETCH (UID 3 FLAGS ())`)
+	expect(t, lines.succeed(`STORE 3 FLAGS.SILENT (\Draft)`))
+	expect(t, lines.succeed(`STORE 3 +flags.silent (\Draft)`))
+	expect(t, lines.succeed(`UID STORE 7 +FLAGS (\Seen)`))
+	expect(t, lines.succeed("FETCH 1:* FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`, `* 2 FETCH (FLAGS (\Flagged))`, `* 3 FETCH (FLAGS (\Draft))`)
+	for _, malformed := range []string{`STORE 1 +FLAGS (\Recent)`, `STORE 1 +FLAGS (\Other)`, `STORE 1 +FLAGS ("quoted")`, `STORE 1 +FLAGS ((a))`, `STORE 1 FLAGS`, `STORE 1 OTHER (\Seen)`, `STORE 4 +FLAGS (\Seen)`, `STORE 1 +FLAGS (a]b)`, `STORE 1 +FLAGS \*`} {
+		lines.answered(malformed, "BAD")
+	}
+	// The state file holds the flags, so another process finds them.
+	reopened, err := openMailbox(filepath.Join(serving.store.directory, "INBOX"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messages := reopened.state.Messages; len(messages) != 3 || !slices.Equal(messages[0].Flags, []string{`\Seen`, "$Label"}) || !slices.Equal(messages[1].Flags, []string{`\Flagged`}) || !slices.Equal(messages[2].Flags, []string{`\Draft`}) {
+		t.Errorf("the state file holds %+v", messages)
+	}
+	keywords := ""
+	for index := range flagLimit {
+		keywords += " keyword" + strconv.Itoa(index)
+	}
+	lines.succeed("STORE 2 FLAGS.SILENT (" + keywords[1:] + ")")
+	lines.answered("STORE 2 +FLAGS.SILENT (another)", "NO")
+	lines.answered("STORE 1 FLAGS.SILENT (another"+keywords+")", "NO")
+	expect(t, lines.succeed("FETCH 1 FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`)
+}
+
 func TestIMAPExpungeRemovesDeletedMessages(t *testing.T) {
 	serving, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
@@ -578,4 +740,45 @@ func TestIMAPExpungeRemovesDeletedMessages(t *testing.T) {
 		t.Errorf("after CLOSE the mailbox holds the UIDs %v", uids)
 	}
 	expect(t, lines.succeed("STATUS INBOX (MESSAGES UIDNEXT)"), `* STATUS "INBOX" (MESSAGES 1 UIDNEXT 7)`)
+}
+
+func TestIMAPAppendStoresAMessage(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	inbox, _ := serving.store.existing("INBOX")
+	appended := func(uid int) string {
+		return fmt.Sprintf("OK [APPENDUID %d %d] The disk holds the message.", inbox.state.UIDValidity, uid)
+	}
+	message := fmt.Sprintf("{%d+}\r\n%s", len(testMessage), testMessage)
+	before := time.Now().Truncate(time.Second)
+	expect(t, lines.command("APPEND INBOX "+message), appended(1))
+	expect(t, lines.command(`APPEND inbox (\Seen $Label) `+message), appended(2))
+	expect(t, lines.command(`APPEND INBOX " 4-Mar-2026 05:06:07 -0800" `+message), appended(3))
+	expect(t, lines.command(`APPEND INBOX () "14-Mar-2026 05:06:07 +0000" `+message), appended(4))
+	lines.send(fmt.Sprintf("s1 APPEND INBOX {%d}\r\n", len(testMessage)))
+	if response := lines.response(); !strings.HasPrefix(response, "+ ") {
+		t.Fatalf("the literal got %q", response)
+	}
+	lines.send(testMessage + "\r\n")
+	if response := lines.response(); response != "s1 "+appended(5) {
+		t.Errorf("the APPEND got %q", response)
+	}
+	for _, refused := range []struct{ arguments, status string }{
+		{"Absent " + message, "NO [TRYCREATE]"}, {"INBOX {0+}\r\n", "BAD"}, {`INBOX "a quoted message"`, "OK"}, {"INBOX atom", "BAD"}, {"INBOX", "BAD"},
+		{`INBOX (\Recent) ` + message, "BAD"}, {`INBOX "4-Mar-2026" ` + message, "BAD"}, {`INBOX "32-Mar-2026 05:06:07 +0000" ` + message, "BAD"}, {`INBOX 4-Mar-2026 ` + message, "BAD"},
+		{`INBOX "14-Mar-2026 05:06:07 +0000" () ` + message, "BAD"}, {`INBOX () () ` + message, "BAD"}, {`INBOX () "14-Mar-2026 05:06:07 +0000" x ` + message, "BAD"}, {"(INBOX) " + message, "BAD"},
+	} {
+		lines.answered("APPEND "+refused.arguments, refused.status)
+	}
+	lines.succeed("SELECT INBOX")
+	literal := fmt.Sprintf("BODY[] {%d}\r\n%s)", len(testMessage), testMessage)
+	expect(t, lines.succeed("FETCH 3:4 (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])"),
+		fmt.Sprintf(`* 3 FETCH (FLAGS () INTERNALDATE "04-Mar-2026 05:06:07 -0800" RFC822.SIZE %d %s`, len(testMessage), literal),
+		fmt.Sprintf(`* 4 FETCH (FLAGS () INTERNALDATE "14-Mar-2026 05:06:07 +0000" RFC822.SIZE %d %s`, len(testMessage), literal))
+	expect(t, lines.succeed("FETCH 2,5 (FLAGS BODY.PEEK[])"), `* 2 FETCH (FLAGS (\Seen $Label) `+literal, "* 5 FETCH (FLAGS () "+literal)
+	inbox.mutex.Lock()
+	defer inbox.mutex.Unlock()
+	if received := inbox.state.Messages[0].InternalDate; received.Before(before) || received.After(time.Now()) {
+		t.Errorf("the message without a date has the internal date %v", received)
+	}
 }

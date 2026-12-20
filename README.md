@@ -43,6 +43,7 @@ imaild is a mail server for one person's mailbox, written in Go. The name stands
 - The mailboxes are `INBOX`, the ones that the client creates, and `Archive`, `Drafts`, `Junk`, `Sent`, and `Trash`, which imaild creates at each start and lists with their special-use attributes (RFC 6154). A dot separates the levels of a name. A name holds printable ASCII without `/`, `\`, `*`, and `%`, in at most 255 bytes, with a character on each side of every dot, and `queue` names the queue. CREATE answers NO to every other name.
 - CREATE also creates the mailboxes above a name. DELETE answers NO for `INBOX` and for a mailbox with mailboxes below it. RENAME moves the mailboxes below a name with it and answers NO for `INBOX`. A mailbox that takes a deleted one's name takes a larger UIDVALIDITY.
 - Every mailbox counts as subscribed: LSUB answers as LIST does, and SUBSCRIBE and UNSUBSCRIBE change nothing.
+- FETCH returns FLAGS, UID, INTERNALDATE, RFC822.SIZE, ENVELOPE, BODY, BODYSTRUCTURE, the RFC822 items, and `BODY[...]` with each section of RFC 3501 and with partial ranges. The server reads a message's MIME structure itself, down to 20 levels, and a message that breaks the grammar still gets an answer in IMAP's.
 - STORE keeps the five system flags and up to 100 flags for each message, keywords among them. Each mailbox reports `0 RECENT`.
 - A message that the user submits reaches the relay alone. The mail client saves its own copy in `Sent` with APPEND.
 
