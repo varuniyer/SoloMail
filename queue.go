@@ -182,7 +182,7 @@ func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 }
 
 // sendDue offers the relay each queued message whose attempt is due, and returns the time until
-// the earliest later attempt when a message still waits. README.md's Relay section gives the order
+// the earliest later attempt when a message still waits. docs/relay.md gives the order
 // of its writes, which keeps every message across a process that stops between two of them.
 func (q *queue) sendDue() (time.Duration, bool) {
 	entries, err := os.ReadDir(q.directory)
