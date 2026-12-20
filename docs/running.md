@@ -1,0 +1,21 @@
+# Running it
+
+```
+solomail hash < password > password-hash
+solomail -data /var/lib/solomail -hostname mail.example.org -recipients 'me@example.org, example.net' \
+    -certificate certificate.pem -key key.pem -user me -password-hash password-hash \
+    -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem \
+    -relay smtp.example.net:465 -relay-user me@example.org -relay-password relay-password
+```
+
+The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it.
+
+`solomail hash` reads a password from standard input and prints its hash. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. solomail serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. These flags set its limits and checks:
+
+- `-message-bytes` sets the size of the largest message, and starts at 50 MB.
+- `-recipient-limit` sets the number of recipients of one message, and starts at 100.
+- `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
+- `-imap-listen` sets the address of the IMAP listener, and starts at `127.0.0.1:9930`.
+- `-imap-connections` sets the number of IMAP clients at a time, and starts at 50.
+- `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.
+- `-message-timeout` sets the wait for a whole message after DATA, and starts at 30 minutes.
