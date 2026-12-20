@@ -16,8 +16,18 @@ import (
 	"time"
 )
 
-// spamFilterName is the file of the data directory that holds the filter's state.
-const spamFilterName = ".spam-filter.json"
+// spamFilterName is the file of the data directory that holds the filter's state, and
+// spamFilterField is the header field that carries the filter's verdict on a delivery.
+const (
+	spamFilterName  = ".spam-filter.json"
+	spamFilterField = "Solomail-Spam-Filter"
+)
+
+// docs/spam-filter.md names the verdict on each side of the two cutoffs and their source.
+const (
+	spamCutoff = 0.90
+	hamCutoff  = 0.20
+)
 
 // messageUnits is the number of units that a count holds for one message, and trainingUnits
 // holds the units of a training as each of its keys, which docs/spam-filter.md states.
@@ -50,7 +60,7 @@ type spamFilterState struct {
 	Messages             map[string]trainedMessage
 }
 
-// A spamFilter scores a message and learns from the messages that a caller names. tokenLimit and
+// A spamFilter scores each delivery and learns from the messages that a caller names. tokenLimit and
 // messageLimit are the numbers of tokens and of trained messages that the state holds. mutex
 // guards the state, and saving orders the writes of the file, which happen outside of mutex.
 type spamFilter struct {

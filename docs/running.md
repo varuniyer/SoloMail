@@ -15,6 +15,7 @@ The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl gen
 - `-message-bytes` sets the size of the largest message, and starts at 50 MB.
 - `-recipient-limit` sets the number of recipients of one message, and starts at 100.
 - `-blocklists` names DNS blocklist zones, separated by commas, and starts empty.
+- `-spam-filter=false` turns the spam filter off (see [Spam filter](spam-filter.md)).
 - `-imap-listen` sets the address of the IMAP listener, and starts at `127.0.0.1:9930`.
 - `-imap-connections` sets the number of IMAP clients at a time, and starts at 50.
 - `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.

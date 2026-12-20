@@ -73,6 +73,8 @@ type backend struct {
 	recipients map[string]bool
 	resolver   resolver
 	blocklists []string
+	// The filter is nil for a server without a spam filter.
+	filter *spamFilter
 }
 
 // The server asks for a session once TLS covers a connection, so the blocklists answer once for
@@ -210,7 +212,7 @@ func (s *deliverySession) data(content []byte) *reply {
 
 	var keptFields bytes.Buffer
 	for _, field := range fields {
-		dropped := field.name == "return-path"
+		dropped := field.name == "return-path" || field.name == strings.ToLower(spamFilterField)
 		if field.name == "authentication-results" {
 			identifier, _, wellFormed := parseAuthenticationResults(field.value)
 			dropped = !wellFormed || strings.EqualFold(identifier, s.hostname)
@@ -270,11 +272,29 @@ func (s *deliverySession) data(content []byte) *reply {
 	results = append(results, authenticationResult{"dmarc", dmarcResult, []authenticationProperty{{"header.from", hostCharacters(fromDomain)}}})
 
 	state := s.connection.tlsState
+	added := "Return-Path: <" + s.sender + ">\r\n" + s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
+		helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
+		formatAuthenticationResults(s.hostname, results))
+	if s.filter != nil {
+		// The filter reads the message with the server's own Authentication-Results field, as a later training reads the stored file.
+		verdict := "untrained"
+		if score, trained := s.filter.score(tokenize(slices.Concat([]byte(added), keptFields.Bytes(), afterHeader[:min(len(afterHeader), tokenizedBytes)]), s.hostname)); trained {
+			switch {
+			case score >= spamCutoff:
+				mailboxName = "Junk"
+				verdict = "spam"
+			case score <= hamCutoff:
+				verdict = "ham"
+			default:
+				verdict = "unsure"
+			}
+			verdict += fmt.Sprintf(" score=%.4f", score)
+		}
+		added += spamFilterField + ": " + verdict + "\r\n"
+	}
 	target, err := s.store.mailbox(mailboxName)
 	if err == nil {
-		_, err = target.deliver(io.MultiReader(strings.NewReader("Return-Path: <"+s.sender+">\r\n"+s.deliveredTo+fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
-			helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-			formatAuthenticationResults(s.hostname, results))), &keptFields, bytes.NewReader(afterHeader)), nil, time.Now())
+		_, err = target.deliver(io.MultiReader(strings.NewReader(added), &keptFields, bytes.NewReader(afterHeader)), nil, time.Now())
 	}
 	if err != nil {
 		log.Print(err)
@@ -336,6 +356,7 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
+	filtering := flag.Bool("spam-filter", true, "file each delivery in INBOX or Junk by a statistical spam filter")
 	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy")
 	mtaSTSTLSListen := flag.String("mta-sts-tls-listen", "", "address to serve the MTA-STS policy over HTTPS on, for a server with -desec-token")
 	mtaSTSDomains := flag.String("mta-sts-domains", "", "domains whose \"mta-sts\" names the certificate of -mta-sts-tls-listen holds, separated by commas")
@@ -357,6 +378,9 @@ func main() {
 	}
 	receiving := &backend{hostname: *hostname, store: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver,
 		blocklists: strings.FieldsFunc(*blocklists, listSeparator)}
+	if *filtering {
+		receiving.filter = openSpamFilter(filepath.Join(*data, spamFilterName), *hostname)
+	}
 	encryption := &tls.Config{}
 	if *desecTokenFile == "" {
 		certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
