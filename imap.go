@@ -69,7 +69,7 @@ func withUpperCaseInbox(name string) string {
 }
 
 // storedName returns the name as the store spells it, and whether a mailbox may carry the name
-// under the rule of the README's IMAP section.
+// under the rule of docs/imap.md.
 func storedName(name string) (string, bool) {
 	name = withUpperCaseInbox(name)
 	valid := name != queueName && len(name) <= 255 && !slices.Contains(strings.Split(name, "."), "")

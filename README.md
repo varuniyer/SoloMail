@@ -2,23 +2,6 @@
 
 solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. The binary holds solomail's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
-## IMAP
-
-- solomail serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does.
-- Its capabilities are `IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE`. ENABLE answers with an empty ENABLED list.
-- LOGIN and AUTHENTICATE with the PLAIN mechanism take the account of the submission listener. Each failed login waits two seconds for its answer, the third one ends the connection, and so does the 31st command before a login.
-- A command's lines and literals may hold 65,536 bytes together, and a logged-in client's APPEND may hold `-message-bytes` more. A synchronizing literal past that gets a NO reply with `[TOOBIG]`, and a larger LITERAL+ literal ends the connection, because its bytes are already on their way. The server reads a literal's bytes as data, whatever they hold.
-- It speaks with `-imap-connections` clients at a time and greets each further one with BYE. A connection ends after `-timeout` without a command before its login, after `-timeout` or 30 minutes afterwards, whichever is longer, and when a literal takes longer than `-message-timeout`.
-- The mailboxes are `INBOX`, the ones that the client creates, and `Archive`, `Drafts`, `Junk`, `Sent`, and `Trash`, which solomail creates at each start and lists with their special-use attributes (RFC 6154). A dot separates the levels of a name. A name holds printable ASCII without `/`, `\`, `*`, and `%`, in at most 255 bytes, with a character on each side of every dot, and `queue` names the queue. CREATE answers NO to every other name.
-- CREATE also creates the mailboxes above a name. DELETE answers NO for `INBOX` and for a mailbox with mailboxes below it. RENAME moves the mailboxes below a name with it and answers NO for `INBOX`. A mailbox that takes a deleted one's name takes a larger UIDVALIDITY.
-- Every mailbox counts as subscribed: LSUB answers as LIST does, and SUBSCRIBE and UNSUBSCRIBE change nothing.
-- FETCH returns FLAGS, UID, INTERNALDATE, RFC822.SIZE, ENVELOPE, BODY, BODYSTRUCTURE, the RFC822 items, and `BODY[...]` with each section of RFC 3501 and with partial ranges. The server reads a message's MIME structure itself, down to 20 levels, and a message that breaks the grammar still gets an answer in IMAP's.
-- STORE keeps the five system flags and up to 100 flags for each message, keywords among them. Each mailbox reports `0 RECENT`.
-- SEARCH takes the keys of RFC 3501 in US-ASCII and UTF-8. A key for text matches a field's value as the message holds it and as RFC 2047 decodes it, whatever the letters' case.
-- COPY makes a hard link to the message's file, and MOVE (RFC 6851) removes the message from its mailbox after that. APPEND, COPY, and MOVE answer with the UIDs of UIDPLUS (RFC 4315).
-- A session learns of each change that another session or a delivery makes to its mailbox: at the end of its next command, or at once during IDLE (RFC 2177). It learns of removed messages after every command other than a FETCH, STORE, or SEARCH by sequence number, as RFC 3501 section 7.4.1 requires.
-- A message that the user submits reaches the relay alone. The mail client saves its own copy in `Sent` with APPEND.
-
 ## Relay
 
 - solomail hands every queued message to one SMTP relay, the host and port that `-relay` names, for all of the message's recipients, the addresses that `-recipients` accepts among them. The relay is the one server that solomail sends mail to.
@@ -96,3 +79,4 @@ The DKIM tests verify [go-msgauth](https://github.com/emersion/go-msgauth)'s sig
 
 - [Receiving mail](docs/receiving-mail.md) covers the SMTP listener, its limits, the blocklists, and the SPF, DKIM, and DMARC checks.
 - [Submission](docs/submission.md) covers the listener for the mail that the user sends and the DKIM signature of that mail.
+- [IMAP](docs/imap.md) covers the IMAP listener, its capabilities, its limits, and its commands.
