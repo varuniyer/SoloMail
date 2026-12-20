@@ -11,7 +11,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -24,9 +26,30 @@ import (
 	"time"
 )
 
-// TestMain runs the solomail command in a process that startDNSProcess started, which carries
-// SOLOMAIL_TEST_RUNS_THE_COMMAND in its environment, and the tests in every other process.
+// TestMain runs the solomail command in a process that carries SOLOMAIL_TEST_RUNS_THE_COMMAND in its
+// environment, a shell with job control under the argument "job-control-shell", and the tests otherwise.
 func TestMain(m *testing.M) {
+	// The shell runs "solomail hash" in a foreground process group of its own and writes the command's
+	// process number and then the signal of each of its stops to its file 3.
+	if len(os.Args) == 2 && os.Args[1] == "job-control-shell" {
+		hashing, err := syscall.ForkExec(os.Args[0], []string{os.Args[0], "hash"}, &syscall.ProcAttr{
+			Env: []string{"SOLOMAIL_TEST_RUNS_THE_COMMAND=1"}, Files: []uintptr{0, 1, 2}, Sys: &syscall.SysProcAttr{Foreground: true}})
+		if err != nil {
+			log.Fatal(err)
+		}
+		stops := os.NewFile(3, "stops")
+		fmt.Fprintln(stops, hashing)
+		for {
+			var status syscall.WaitStatus
+			if _, err := syscall.Wait4(hashing, &status, syscall.WUNTRACED, nil); err != nil {
+				log.Fatal(err)
+			}
+			if !status.Stopped() {
+				os.Exit(status.ExitStatus())
+			}
+			fmt.Fprintln(stops, int(status.StopSignal()))
+		}
+	}
 	if os.Getenv("SOLOMAIL_TEST_RUNS_THE_COMMAND") != "" {
 		main()
 		return
