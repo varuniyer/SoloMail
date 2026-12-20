@@ -43,6 +43,7 @@ syscall SYS_GETSOCKOPT
 syscall SYS_GETTID
 syscall SYS_GETUID
 syscall SYS_KILL
+syscall SYS_LINKAT
 syscall SYS_LISTEN
 syscall SYS_LSEEK
 syscall SYS_MADVISE
