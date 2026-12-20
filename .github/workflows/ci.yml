@@ -32,8 +32,8 @@ jobs:
           packages=$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' .)
           test "$packages" = imaild
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
-      - run: sudo apt-get install --yes --no-install-recommends swaks libnet-ssleay-perl
-      - run: go build -o imaild . && client-tests/swaks.sh ./imaild
+      - run: sudo apt-get install --yes --no-install-recommends swaks libnet-ssleay-perl isync
+      - run: go build -o imaild . && client-tests/swaks.sh ./imaild && client-tests/mbsync.sh ./imaild
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined
