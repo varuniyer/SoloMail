@@ -20,13 +20,16 @@
 
 ## Training
 
-- The filter trains on a message as spam, as ham, or as a message that the user read. A message of spam or of ham counts two units, and a read message counts one unit of ham, which is half a message.
-- The state names what each message is trained as, under the SHA-256 of the bytes that the tokenizer reads. Spam and ham each replace the message's earlier training, whose counts leave the state. A read trains only a message without a training. A training that repeats the message's own changes nothing.
+- The filter learns from the IMAP commands of the user. A message that COPY or MOVE brings into `Junk` trains as spam. A message that COPY or MOVE takes from `Junk` to a mailbox other than `Trash` trains as ham. A message in `INBOX` that gains the `\Seen` flag, from STORE or from a FETCH of its text, trains as a message that the user read.
+- A STORE that gives a message the `$Junk` keyword trains it as spam, and one that gives it `$NotJunk` without `$Junk` trains it as ham, in each mailbox.
+- A message of spam or of ham counts two units, and a read message counts one unit of ham, which is half a message. Half is solomail's own choice: a person reads spam as well and may delete it without a move to `Junk`, so a read message is weaker evidence than a filed one, and two read messages weigh as much as one that the user took out of `Junk`.
+- The state names what each message is trained as, under the SHA-256 of the bytes that the tokenizer reads. Spam and ham each replace the message's earlier training, whose counts leave the state, so a message that the user read and then moved to `Junk` counts as spam alone. A read trains only a message without a training. A command that repeats a training changes nothing.
+- A move to `Trash`, an expunge, an APPEND, and the filter's own verdict leave the training as it is. The training therefore holds the user's verdicts alone, and a delivery to `Junk` joins it once the user moves the message out.
 
 ## State
 
-- `.spam-filter.json` in the data directory holds the training with the mode 0600: the counts of spam and of ham, each token's counts, and the trained messages. A call that changes the training writes the whole file once, through a synced rename as a mailbox's state (see [Storage](storage.md)).
-- A score reads the counts in memory under the filter's lock, which a training holds only while it changes the counts in memory. The file's write happens outside of that lock.
+- `.spam-filter.json` in the data directory holds the training with the mode 0600: the counts of spam and of ham, each token's counts, and the trained messages. An IMAP command that changes the training writes the whole file once, through a synced rename as a mailbox's state (see [Storage](storage.md)).
+- A delivery reads the counts in memory under the filter's lock, which a training holds only while it changes the counts in memory. The file's write happens outside of that lock.
 - The state holds 100,000 tokens at most. A training that passes the limit leaves 90,000: the tokens of the fewest messages go first, and among those the ones whose last training is the oldest. A token of two messages therefore outlasts each token of one message, such as the 1,000 tokens of one message of random words.
-- The state holds 50,000 trained messages at most, and a training that passes the limit leaves the 45,000 newest. A later training takes a message that left the state as a message without a training.
+- The state holds 50,000 trained messages at most, and a training that passes the limit leaves the 45,000 newest. A later command trains a message that left the state as a message without a training.
 - A missing file is an untrained filter. A file that solomail fails to read or that is outside of the format gets a new name, which ends in `.set-aside-` and the time, the log names the failure, and the filter starts untrained.

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -35,7 +36,7 @@ func verdictOf(t *testing.T, address string, encryption *tls.Config, message str
 }
 
 func TestSpamFilterFilesEachDeliveryUnderItsVerdict(t *testing.T) {
-	data, filter, address, encryption := startFiltered(t)
+	data, filter, address, encryption, _, _ := startFiltered(t)
 	inbox := mailboxNamed(t, data, "INBOX")
 	// An untrained filter leaves each message in the INBOX, and the one verdict field is the server's.
 	if verdict := verdictOf(t, address, encryption, spamLike(0), inbox, 1); verdict != "Solomail-Spam-Filter: untrained" {
@@ -73,23 +74,168 @@ func TestSpamFilterFilesEachDeliveryUnderItsVerdict(t *testing.T) {
 	}
 }
 
-// startFiltered serves a new data directory over SMTP for me@example.org with a spam filter, as
-// start serves its directory. It returns the store, the filter, the listener's address, and a
-// client's TLS settings.
-func startFiltered(t *testing.T) (*store, *spamFilter, string, *tls.Config) {
+func TestSpamFilterLearnsFromIMAPAndFilesDeliveries(t *testing.T) {
+	data, filter, address, encryption, imapAddress, imapEncryption := startFiltered(t)
+	inbox, junk := mailboxNamed(t, data, "INBOX"), mailboxNamed(t, data, "Junk")
+	requireUnits := func(spam, ham uint64) {
+		t.Helper()
+		filter.mutex.Lock()
+		defer filter.mutex.Unlock()
+		if filter.state.Spam != spam || filter.state.Ham != ham {
+			t.Errorf("the filter holds %d units of spam and %d of ham in place of %d and %d", filter.state.Spam, filter.state.Ham, spam, ham)
+		}
+	}
+
+	// One message less than the minimum of spam and of ham leaves the filter without a verdict: the
+	// spam by a move to Junk, and the ham by a move out of Junk. An APPEND leaves the training as it is.
+	client := loggedIn(t, imapAddress, imapEncryption)
+	for number := 1; number < minimumTrained; number++ {
+		client.appendMessage("Archive", "", spamLike(number))
+		client.appendMessage("Junk", "", hamLike(number))
+	}
+	requireUnits(0, 0)
+	client.succeed("SELECT Archive")
+	client.succeed("MOVE 1:* Junk")
+	requireUnits(2*minimumTrained-2, 0)
+	client.succeed("SELECT Junk")
+	client.succeed(fmt.Sprintf("MOVE 1:%d INBOX", minimumTrained-1))
+	requireUnits(2*minimumTrained-2, 2*minimumTrained-2)
+	for number, message := range []string{spamLike(2000), hamLike(2000), hamLike(2001)} {
+		if verdict := verdictOf(t, address, encryption, message, inbox, uint32(minimumTrained+number)); verdict != "Solomail-Spam-Filter: untrained" {
+			t.Errorf("the filter's field below the minimum is %q", verdict)
+		}
+	}
+
+	// A copy to Junk trains as a move does, and the two newest messages, which the user reads in
+	// the INBOX, count as one message of ham. A second read and a read in another mailbox leave the counts as they are.
+	client.succeed("SELECT INBOX")
+	client.succeed(fmt.Sprintf("COPY %d Junk", minimumTrained))
+	requireUnits(2*minimumTrained, 2*minimumTrained-2)
+	client.succeed(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
+	requireUnits(2*minimumTrained, 2*minimumTrained-1)
+	client.succeed(fmt.Sprintf("STORE %d:* +FLAGS (\\Seen)", minimumTrained+1))
+	requireUnits(2*minimumTrained, 2*minimumTrained)
+	client.succeed(fmt.Sprintf("STORE %d:* FLAGS (\\Seen \\Flagged)", minimumTrained+1))
+	client.succeed(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
+	client.succeed("SELECT Junk")
+	client.succeed("FETCH 1 BODY[]")
+	requireUnits(2*minimumTrained, 2*minimumTrained)
+
+	// The trained filter files a message like the spam in Junk and one like the ham in the INBOX,
+	// each under its score.
+	var score float64
+	verdict := verdictOf(t, address, encryption, spamLike(3000), junk, uint32(2*minimumTrained))
+	if _, err := fmt.Sscanf(verdict, "Solomail-Spam-Filter: spam score=%f", &score); err != nil || score < spamCutoff {
+		t.Errorf("the filter's field for a message like the spam is %q", verdict)
+	}
+	verdict = verdictOf(t, address, encryption, hamLike(3000), inbox, uint32(minimumTrained+3))
+	if _, err := fmt.Sscanf(verdict, "Solomail-Spam-Filter: ham score=%f", &score); err != nil || score > hamCutoff {
+		t.Errorf("the filter's field for a message like the ham is %q", verdict)
+	}
+	// The filter's own verdict leaves the counts as they are.
+	requireUnits(2*minimumTrained, 2*minimumTrained)
+
+	// A message that the user reads and then moves to Junk ends as spam alone, and a second
+	// move of it to Junk changes nothing. The message is the INBOX's newest.
+	client.succeed("SELECT INBOX")
+	client.succeed("FETCH * BODY[]")
+	requireUnits(2*minimumTrained, 2*minimumTrained+1)
+	client.succeed("MOVE * Junk")
+	requireUnits(2*minimumTrained+2, 2*minimumTrained)
+	client.succeed("SELECT Junk")
+	client.succeed("COPY * INBOX")
+	requireUnits(2*minimumTrained, 2*minimumTrained+2)
+	client.succeed("MOVE * Junk")
+	client.succeed("COPY * Junk")
+	requireUnits(2*minimumTrained+2, 2*minimumTrained)
+
+	// A move out of Junk trains the message as ham in place of spam, and a move to Trash leaves
+	// each message as it is trained, as an expunge does.
+	client.succeed("MOVE 1 Archive")
+	requireUnits(2*minimumTrained, 2*minimumTrained+2)
+	client.succeed("MOVE 1 Trash")
+	client.succeed("STORE 1 +FLAGS (\\Deleted)")
+	client.succeed("EXPUNGE")
+	requireUnits(2*minimumTrained, 2*minimumTrained+2)
+
+	// The $Junk keyword trains as a move to Junk does and the $NotJunk keyword as a move out of
+	// it, once for each message, in any mailbox and whatever the letters' case.
+	client.succeed("SELECT Archive")
+	client.succeed("STORE 1 +FLAGS ($junk)")
+	requireUnits(2*minimumTrained+2, 2*minimumTrained)
+	client.succeed("STORE 1 +FLAGS ($Junk $NotJunk)")
+	client.succeed("STORE 1 FLAGS ($Junk \\Seen)")
+	requireUnits(2*minimumTrained+2, 2*minimumTrained)
+	client.succeed("STORE 1 FLAGS ($NotJunk)")
+	requireUnits(2*minimumTrained, 2*minimumTrained+2)
+	client.succeed("STORE 1 -FLAGS ($NotJunk)")
+	client.succeed("STORE 1 +FLAGS ($NOTJUNK)")
+	requireUnits(2*minimumTrained, 2*minimumTrained+2)
+
+	// A new process holds the training of this one.
+	if reopened := openSpamFilter(filter.path, serverName); !reflect.DeepEqual(reopened.state, filter.state) || len(reopened.state.Messages) != 2*minimumTrained+2 {
+		t.Errorf("a new process reads %d trained messages and %d units of spam", len(reopened.state.Messages), reopened.state.Spam)
+	}
+}
+
+// The sender's domain publishes a DMARC policy of "none", so its mail reaches the filter with
+// either result, and the filter learns the two results of one From domain apart.
+func TestSpamFilterLearnsTheAuthenticationOfAFromDomain(t *testing.T) {
+	filter := openSpamFilter(t.TempDir()+"/"+spamFilterName, serverName)
+	message := func(number int, dmarc string) []string {
+		return tokenize(fmt.Appendf(nil, "Authentication-Results: %s; spf=%s smtp.mailfrom=bank.example; dkim=none; dmarc=%s header.from=bank.example\r\nFrom: Bank <service@bank.example>\r\n"+
+			"Subject: your statement\r\n\r\nYour statement number%d is ready.\r\n", serverName, dmarc, dmarc, number), serverName)
+	}
+	for number := range minimumTrained {
+		filter.count(message(number, "pass"), "ham", true)
+		filter.count(message(number, "fail"), "spam", true)
+	}
+	passing, _ := filter.score(message(1000, "pass"))
+	failing, trained := filter.score(message(1000, "fail"))
+	if !trained || passing > hamCutoff || failing < spamCutoff {
+		t.Errorf("the same text scores %v under dmarc=pass and %v under dmarc=fail", passing, failing)
+	}
+	// Without the server's field, the tokens of the two messages are the same, and the score is undecided.
+	if unauthenticated, _ := filter.score(tokenize([]byte("From: Bank <service@bank.example>\r\nSubject: your statement\r\n\r\nYour statement number1000 is ready.\r\n"), serverName)); unauthenticated != 0.5 {
+		t.Errorf("the text without authentication results scores %v", unauthenticated)
+	}
+}
+
+// startFiltered serves a new data directory over SMTP for me@example.org and over IMAP for the
+// test's user, with one spam filter, as start and startIMAP serve their directories. It returns
+// the store, the filter, and each listener's address before its client's TLS settings.
+func startFiltered(t *testing.T) (*store, *spamFilter, string, *tls.Config, string, *tls.Config) {
 	data, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	filter := openSpamFilter(filepath.Join(data.directory, spamFilterName), serverName)
 	certificate, trusted := testCertificate(t, net.IPv4(127, 0, 0, 1))
+	encryption := &tls.Config{Certificates: []tls.Certificate{certificate}}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
-		encryption: &tls.Config{Certificates: []tls.Certificate{certificate}},
+	imapListener, err := tls.Listen("tcp", "127.0.0.1:0", encryption)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwordHash, err := hashPassword(testPassword, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := accountOf(testUser, passwordHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, encryption: encryption,
 		newSession: (&backend{hostname: serverName, store: data, recipients: map[string]bool{"me@example.org": true}, resolver: fakeResolver{}, filter: filter}).newSession}).serve(listener)
-	t.Cleanup(func() { listener.Close() })
-	return data, filter, listener.Addr().String(), &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}
+	go (&imapServer{account: &account, store: data, filter: filter, messageBytes: messageBytes, timeout: timeout, idleTimeout: imapIdleTimeout,
+		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}).serve(imapListener)
+	t.Cleanup(func() {
+		listener.Close()
+		imapListener.Close()
+	})
+	clientEncryption := &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}
+	return data, filter, listener.Addr().String(), clientEncryption, imapListener.Addr().String(), clientEncryption
 }

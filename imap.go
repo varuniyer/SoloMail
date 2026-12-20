@@ -85,6 +85,7 @@ func storedName(name string) (string, bool) {
 type imapServer struct {
 	account        *account
 	store          *store
+	filter         *spamFilter
 	messageBytes   int64
 	timeout        time.Duration
 	idleTimeout    time.Duration
@@ -170,6 +171,29 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 	var nextUID uint32
 	readOnly := false
 	watcher := make(chan struct{}, 1)
+	// isNamed tells whether the mailbox is the store's mailbox of the name. It locks the store,
+	// which DELETE and RENAME lock before a mailbox, so its caller holds no mailbox's lock.
+	isNamed := func(candidate *mailbox, name string) bool {
+		held, found := s.store.existing(name)
+		return found && candidate == held
+	}
+	// trainByFlags trains the filter on each message of the selected mailbox whose UID names the
+	// flags before a change and after it, as docs/spam-filter.md states.
+	trainByFlags := func(changes map[uint32][2][]string) {
+		trainedAs := map[string]string{}
+		for uid, flags := range changes {
+			gains := func(flag string) bool { return hasFlag(flags[1], flag) && !hasFlag(flags[0], flag) }
+			switch {
+			case gains("$Junk"):
+				trainedAs[selected.messagePath(uid)] = "spam"
+			case gains("$NotJunk") && !hasFlag(flags[1], "$Junk"):
+				trainedAs[selected.messagePath(uid)] = "ham"
+			case gains(`\Seen`) && isNamed(selected, "INBOX"):
+				trainedAs[selected.messagePath(uid)] = "read"
+			}
+		}
+		s.filter.train(trainedAs)
+	}
 	deselect := func() {
 		if selected != nil {
 			selected.mutex.Lock()
@@ -762,6 +786,7 @@ commands:
 				answer("NO", "The mailbox is selected for reading.")
 				break
 			}
+			flagChanges := map[uint32][2][]string{}
 			selected.mutex.Lock()
 			var err error
 			someChanged, overLimit := false, false
@@ -786,6 +811,7 @@ commands:
 					overLimit = true
 					continue
 				}
+				flagChanges[stored.UID] = [2][]string{stored.Flags, updated}
 				if !slices.Equal(updated, stored.Flags) {
 					selected.changes++
 					// A silent change stays unreported where the client knew the flags before it.
@@ -803,6 +829,7 @@ commands:
 				err = selected.saveState()
 			}
 			selected.mutex.Unlock()
+			trainByFlags(flagChanges)
 			switch {
 			case err != nil:
 				log.Print(err)
@@ -882,6 +909,15 @@ commands:
 				answer("NO", "The server failed to store the copies.")
 				break
 			}
+			trainedAs := map[string]string{}
+			for _, uid := range targetUIDs {
+				if isNamed(target, "Junk") {
+					trainedAs[target.messagePath(uid)] = "spam"
+				} else if isNamed(selected, "Junk") && !isNamed(target, "Trash") {
+					trainedAs[target.messagePath(uid)] = "ham"
+				}
+			}
+			s.filter.train(trainedAs)
 			answer("OK", copied)
 		case "FETCH", "UID FETCH":
 			if len(arguments) != 2 {
@@ -1008,16 +1044,19 @@ commands:
 			// A fetch of a section outside of BODY.PEEK sets the \Seen flag, which the report before the answer tells the client.
 			var err error
 			if len(read) > 0 {
+				flagChanges := map[uint32][2][]string{}
 				selected.mutex.Lock()
 				for _, uid := range read {
 					if index, found := selected.find(uid); found {
 						stored := &selected.state.Messages[index]
 						selected.changes++
-						stored.Flags, stored.changes = append(slices.Clone(stored.Flags), `\Seen`), selected.changes
+						flagChanges[uid] = [2][]string{stored.Flags, append(slices.Clone(stored.Flags), `\Seen`)}
+						stored.Flags, stored.changes = flagChanges[uid][1], selected.changes
 					}
 				}
 				err = selected.saveState()
 				selected.mutex.Unlock()
+				trainByFlags(flagChanges)
 			}
 			if err != nil {
 				log.Print(err)
