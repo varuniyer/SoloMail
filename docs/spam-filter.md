@@ -29,7 +29,7 @@
 ## State
 
 - `.spam-filter.json` in the data directory holds the training with the mode 0600: the counts of spam and of ham, each token's counts, and the trained messages. An IMAP command that changes the training writes the whole file once, through a synced rename as a mailbox's state (see [Storage](storage.md)).
-- A delivery reads the counts in memory under the filter's lock, which a training holds only while it changes the counts in memory. The file's write happens outside of that lock.
+- A delivery reads the counts in memory under the filter's lock. A training holds that lock while it changes the counts, evicts, and encodes the state, and it writes the file outside of the lock.
 - The state holds 100,000 tokens at most. A training that passes the limit leaves 90,000: the tokens of the fewest messages go first, and among those the ones whose last training is the oldest. A token of two messages therefore outlasts each token of one message, such as the 1,000 tokens of one message of random words.
 - The state holds 50,000 trained messages at most, and a training that passes the limit leaves the 45,000 newest. A later command trains a message that left the state as a message without a training.
 - A missing file is an untrained filter. A file that solomail fails to read or that is outside of the format gets a new name, which ends in `.set-aside-` and the time, the log names the failure, and the filter starts untrained.
