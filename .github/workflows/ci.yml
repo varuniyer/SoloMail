@@ -60,10 +60,13 @@ jobs:
           go build -C confined/generator -o "$RUNNER_TEMP" ./go-operations
           for architecture in arm64 amd64; do
             GOARCH=$architecture "$RUNNER_TEMP/go-operations" . > "$RUNNER_TEMP/$architecture"
-            if ! diff --unified system-calls/$architecture "$RUNNER_TEMP/$architecture"; then
-              echo "::error::system-calls/$architecture differs from the list this run wrote under $GOTOOLCHAIN and the newest modules. Write the lists again with the commands in docs/builds-and-releases.md under that Go release and commit them."
-              exit 1
-            fi
+            GOARCH=$architecture "$RUNNER_TEMP/go-operations" -never-called readSecret,dnsCommand . > "$RUNNER_TEMP/server-$architecture"
+            for list in $architecture server-$architecture; do
+              if ! diff --unified system-calls/$list "$RUNNER_TEMP/$list"; then
+                echo "::error::system-calls/$list differs from the list this run wrote under $GOTOOLCHAIN and the newest modules. Write the lists again with the commands in docs/builds-and-releases.md under that Go release and commit them."
+                exit 1
+              fi
+            done
           done
   release:
     if: startsWith(github.ref, 'refs/tags/v')
