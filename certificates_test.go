@@ -234,3 +234,62 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 		}
 	}
 }
+
+// TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName starts a server beside each set of RRsets
+// and requires the wait before its key serves, and the key's record in the name's RRset.
+func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
+	ctx := context.Background()
+	const ownRecord = "the key's own record"
+	for _, test := range []struct {
+		name string
+		held []desecRRset
+		wait time.Duration
+	}{
+		{"a name without an RRset", nil, 0},
+		{"an RRset of the key's own record, as a start without the stored time finds it", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{ownRecord}}}, 0},
+		{"an RRset of another type at the name", []desecRRset{{"_25._tcp.mail", "TXT", 2 * recordTTL, []string{`"a text"`}}}, 0},
+		{"a wildcard's TLSA RRset beside the name", []desecRRset{{"*._tcp.other", "TLSA", 2 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, 0},
+		{"another record under the smallest TTL", []desecRRset{{"_25._tcp.mail", "TLSA", recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, recordTTL * time.Second},
+		{"another record beside the key's own", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32), ownRecord}}}, 2 * recordTTL * time.Second},
+		{"a wildcard's TLSA RRset above the name", []desecRRset{{"*._tcp.mail", "TLSA", 3 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, 3 * recordTTL * time.Second},
+		{"the zone's wildcard CNAME RRset", []desecRRset{{"*", "CNAME", 2 * recordTTL, []string{"other.example.net."}}}, 2 * recordTTL * time.Second},
+		{"a DNAME RRset above the name", []desecRRset{{"_tcp.mail", "DNAME", 2 * recordTTL, []string{"other.example.net."}}}, 2 * recordTTL * time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, management := startDesec(t)
+			opened, err := openCertificates(filepath.Join(t.TempDir(), certificatesName), "mail.example.org", nil, management, "https://acme.invalid/directory")
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			opened.now = func() time.Time { return start }
+			publicKey, _ := x509.MarshalPKIXPublicKey(&opened.key.PublicKey)
+			keyDigest := sha256.Sum256(publicKey)
+			record := "3 1 1 " + hex.EncodeToString(keyDigest[:])
+			for _, rrset := range test.held {
+				for index, held := range rrset.Records {
+					if held == ownRecord {
+						rrset.Records[index] = record
+					}
+				}
+			}
+			if len(test.held) > 0 {
+				if err := management.write(ctx, "example.org", test.held); err != nil {
+					t.Fatal(err)
+				}
+			}
+			from, remains, err := opened.publishTLSA(ctx)
+			if err != nil || !remains || !from.Equal(start.Add(test.wait)) || !opened.state.KeyServedFrom.Equal(from) {
+				t.Errorf("the key serves %v after the start, with a stored time of %v: %v, %v", from.Sub(start), opened.state.KeyServedFrom, remains, err)
+			}
+			held, err := management.rrsets(ctx, "example.org")
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(held, func(rrset desecRRset) bool { return rrset.Subname == "_25._tcp.mail" && rrset.Type == "TLSA" })
+			if index < 0 || !slices.Contains(held[index].Records, record) {
+				t.Errorf("the RRsets after the start = %+v", held)
+			}
+		})
+	}
+}

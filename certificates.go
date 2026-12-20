@@ -204,12 +204,22 @@ func (c *certificates) publishTLSA(ctx context.Context) (time.Time, bool, error)
 	}
 	digest := sha256.Sum256(publicKey)
 	record := "3 1 1 " + hex.EncodeToString(digest[:])
-	// A resolver may hold the RRset as it stood for the RRset's TTL, and its absence for recordTTL.
-	wait := recordTTL
+	// A resolver may hold an answer that lacks the record for the TTL of the RRset that gave it, or
+	// for recordTTL where that is longer. Such an RRset is the name's own with another record, a TLSA
+	// or CNAME RRset of a wildcard above the name, or a DNAME RRset above it.
+	wait := 0
 	var others []string
-	if index := slices.IndexFunc(held, func(rrset desecRRset) bool { return rrset.Subname == subname && rrset.Type == "TLSA" }); index >= 0 {
-		wait = max(wait, held[index].TTL)
-		others = slices.DeleteFunc(slices.Clone(held[index].Records), func(other string) bool { return strings.EqualFold(other, record) })
+	for _, rrset := range held {
+		above := strings.TrimPrefix(strings.TrimPrefix(rrset.Subname, "*"), ".")
+		switch {
+		case rrset.Subname == subname && rrset.Type == "TLSA":
+			others = slices.DeleteFunc(slices.Clone(rrset.Records), func(other string) bool { return strings.EqualFold(other, record) })
+			if len(others) > 0 {
+				wait = max(wait, recordTTL, rrset.TTL)
+			}
+		case (rrset.Type == "DNAME" || strings.HasPrefix(rrset.Subname, "*") && (rrset.Type == "TLSA" || rrset.Type == "CNAME")) && (above == "" || strings.HasSuffix(subname, "."+above)):
+			wait = max(wait, recordTTL, rrset.TTL)
+		}
 	}
 	if servedFrom == nil {
 		if err := c.desec.write(ctx, zone, []desecRRset{{subname, "TLSA", recordTTL, append(others, record)}}); err != nil {

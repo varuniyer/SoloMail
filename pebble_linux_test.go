@@ -249,10 +249,33 @@ func TestPebble(t *testing.T) {
 		return stored
 	}
 
-	// The first start obtains both certificates and publishes the TLSA record of the key, which
-	// serves the host name an hour later.
+	// The first start finds the name without a TLSA RRset, so its key serves the host name at once
+	// under the key's record.
 	process, _ := serve()
-	await(60*time.Second, "the first certificates", func() bool { return len(state().Chains) == 2 && state().KeyServedFrom != nil })
+	await(60*time.Second, "the first key's certificate", func() bool {
+		connection, err := tls.Dial("tcp", "127.0.0.1:9930", anyCertificate)
+		if err == nil {
+			connection.Close()
+		}
+		return err == nil
+	})
+	if wait := time.Until(*state().KeyServedFrom); wait > 0 {
+		t.Errorf("the first key serves after %v", wait)
+	}
+	firstKeyRecords := tlsaRecords()
+	if len(firstKeyRecords) != 1 {
+		t.Errorf("the TLSA RRset of the first key = %v", firstKeyRecords)
+	}
+
+	// A start without the state file makes a new key and publishes its TLSA record beside the
+	// first key's record. The new key serves the host name an hour later.
+	process.Process.Kill()
+	process.Wait()
+	if err := os.Remove(filepath.Join(data, certificatesName)); err != nil {
+		t.Fatal(err)
+	}
+	process, _ = serve()
+	await(60*time.Second, "the second key's certificates", func() bool { return len(state().Chains) == 2 && state().KeyServedFrom != nil })
 	if wait := time.Until(*state().KeyServedFrom); wait < 59*time.Minute || wait > time.Hour {
 		t.Errorf("the key serves after %v", wait)
 	}
@@ -264,11 +287,12 @@ func TestPebble(t *testing.T) {
 		t.Errorf("the two names of the policy get the certificates %v and %v", first.SerialNumber, other.SerialNumber)
 	}
 	record := fmt.Sprintf("3 1 1 %x", sha256.Sum256(first.RawSubjectPublicKeyInfo))
-	if held := tlsaRecords(); !slices.Equal(held, []string{record}) {
+	if held := tlsaRecords(); !slices.Equal(held, append(firstKeyRecords, record)) {
 		t.Errorf("the TLSA RRset = %v, and the key's record is %s", held, record)
 	}
 
-	// A start after that hour, which the stored time stands for, serves the stored certificate.
+	// A start after that hour, which the stored time stands for, serves the stored certificate
+	// and makes the key's record the RRset's one record.
 	process.Process.Kill()
 	process.Wait()
 	stored := state()
@@ -278,7 +302,7 @@ func TestPebble(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, serverOutput := serve()
-	await(10*time.Second, "the second start", func() bool {
+	await(10*time.Second, "the start after the hour", func() bool {
 		connection, err := tls.Dial("tcp", "127.0.0.1:9930", anyCertificate)
 		if err == nil {
 			connection.Close()
@@ -299,7 +323,7 @@ func TestPebble(t *testing.T) {
 	}
 	second := servedByEach()
 	if !strings.Contains(state().Chains["mail.example.org"], string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: second.Raw}))) {
-		t.Error("the second start serves another certificate than the stored one")
+		t.Error("the start after the hour serves another certificate than the stored one")
 	}
 
 	// The running server renews both certificates 40 seconds into their 60.
