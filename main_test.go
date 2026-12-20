@@ -79,7 +79,7 @@ func (fakeResolver) LookupAddr(_ context.Context, name string) ([]string, error)
 }
 
 // testCertificate makes a certificate for the IP address and returns it with a pool that trusts it alone.
-func testCertificate(t *testing.T, address net.IP) (tls.Certificate, *x509.CertPool) {
+func testCertificate(t testing.TB, address net.IP) (tls.Certificate, *x509.CertPool) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

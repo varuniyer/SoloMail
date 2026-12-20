@@ -27,7 +27,7 @@ const (
 
 // startIMAP serves a new store over IMAP on a loopback port for the test's user. It returns the
 // server, the listener's address, and a client's TLS settings that trust the certificate alone.
-func startIMAP(t *testing.T) (*imapServer, string, *tls.Config) {
+func startIMAP(t testing.TB) (*imapServer, string, *tls.Config) {
 	data, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -54,14 +54,14 @@ func startIMAP(t *testing.T) (*imapServer, string, *tls.Config) {
 
 // An imapLines is a connection on which the test writes each line of IMAP itself.
 type imapLines struct {
-	t       *testing.T
+	t       testing.TB
 	socket  net.Conn
 	reader  *bufio.Reader
 	lastTag int
 }
 
 // dialIMAP fails the test unless the server greets with its capabilities.
-func dialIMAP(t *testing.T, address string, encryption *tls.Config) *imapLines {
+func dialIMAP(t testing.TB, address string, encryption *tls.Config) *imapLines {
 	t.Helper()
 	socket, err := tls.Dial("tcp", address, encryption)
 	if err != nil {
@@ -76,7 +76,7 @@ func dialIMAP(t *testing.T, address string, encryption *tls.Config) *imapLines {
 }
 
 // loggedIn returns a connection after the login of the test's user.
-func loggedIn(t *testing.T, address string, encryption *tls.Config) *imapLines {
+func loggedIn(t testing.TB, address string, encryption *tls.Config) *imapLines {
 	t.Helper()
 	lines := dialIMAP(t, address, encryption)
 	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
@@ -144,7 +144,7 @@ func (l *imapLines) answered(text, status string) []string {
 }
 
 // expect fails the test unless the responses are the expected ones.
-func expect(t *testing.T, responses []string, expected ...string) {
+func expect(t testing.TB, responses []string, expected ...string) {
 	t.Helper()
 	if fmt.Sprintf("%q", responses) != fmt.Sprintf("%q", expected) {
 		t.Errorf("the server sent\n%q\nin place of\n%q", responses, expected)
@@ -1012,6 +1012,32 @@ func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
 		if err != nil || len(reopened.state.Messages) != len(listed) || reopened.state.NextUID != opened.state.NextUID {
 			t.Errorf("a new process finds %d messages before the next UID %d in %s, %v", len(reopened.state.Messages), reopened.state.NextUID, name, err)
 		}
+	}
+}
+
+func BenchmarkIMAPMailboxOf5000Messages(b *testing.B) {
+	serving, address, encryption := startIMAP(b)
+	inbox, _ := serving.store.existing("INBOX")
+	for uid := range uint32(5000) {
+		if err := os.WriteFile(inbox.messagePath(uid+1), []byte(testMessage), 0o600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	// An opening lists each file of the directory in the state file.
+	delete(serving.store.mailboxes, "INBOX")
+	inbox, err := serving.store.mailbox("INBOX")
+	if err != nil || len(inbox.state.Messages) != 5000 {
+		b.Fatalf("the mailbox holds %d messages, %v", len(inbox.state.Messages), err)
+	}
+	lines := loggedIn(b, address, encryption)
+	lines.succeed("SELECT INBOX")
+	for _, command := range []string{"SELECT INBOX", "FETCH 1:* FLAGS", "UID FETCH 1:* (FLAGS RFC822.SIZE INTERNALDATE)", `STORE 2500 +FLAGS.SILENT (\Seen)`} {
+		b.Run(command, func(b *testing.B) {
+			// Every second STORE removes the flag that the one before it set, so each one writes the state file.
+			for turn := range b.N {
+				lines.succeed(strings.Replace(command, "+FLAGS", []string{"+FLAGS", "-FLAGS"}[turn%2], 1))
+			}
+		})
 	}
 }
 
