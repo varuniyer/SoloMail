@@ -43,7 +43,7 @@ func startIMAP(t *testing.T) (*imapServer, string, *tls.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := &imapServer{account: &account, store: data, timeout: timeout, idleTimeout: imapIdleTimeout,
+	serving := &imapServer{account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: imapIdleTimeout,
 		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}
 	go serving.serve(listener)
 	t.Cleanup(func() { listener.Close() })
@@ -151,6 +151,12 @@ func expect(t *testing.T, responses []string, expected ...string) {
 
 const testMessage = "From: Someone <someone@example.com>\r\nTo: me@example.org\r\nSubject: a test\r\nDate: Wed, 04 Mar 2026 05:06:07 +0100\r\nMessage-ID: <1@example.com>\r\n\r\nA line of text.\r\n"
 
+// appendMessage stores the message in the mailbox with the flags through APPEND.
+func (l *imapLines) appendMessage(mailboxName, flags, content string) {
+	l.t.Helper()
+	l.succeed(fmt.Sprintf("APPEND %s (%s) {%d+}\r\n%s", mailboxName, flags, len(content), content))
+}
+
 // send writes the text to the socket as given.
 func (l *imapLines) send(text string) {
 	l.t.Helper()
@@ -174,7 +180,7 @@ func (l *imapLines) ended() {
 func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
-	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE CHILDREN SPECIAL-USE ID ENABLE")
+	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE UIDPLUS UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
 	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("ID NIL"), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("NOOP"))
@@ -297,6 +303,53 @@ func TestIMAPLineMustBeShortAndEndWithCRLF(t *testing.T) {
 	}
 }
 
+func TestIMAPLiteralsStayWithinTheCommandBytes(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	// A client that waits for the continuation request has sent nothing after the refusal.
+	expect(t, lines.command(fmt.Sprintf("LIST {%d}", commandBytes)), "NO [TOOBIG] The command is larger than this server takes.")
+	expect(t, lines.command(fmt.Sprintf("APPEND INBOX {%d}", commandBytes+messageBytes)), "NO [TOOBIG] The command is larger than this server takes.")
+	lines.succeed("NOOP")
+	lines.succeed(fmt.Sprintf("LIST {%d+}\r\n%s \"*\"", commandBytes-100, strings.Repeat("a", commandBytes-100)))
+	message := "Subject: a large message\r\n\r\n" + strings.Repeat("a", messageBytes)
+	lines.succeed(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
+	// The bytes of a literal that comes without a wait would arrive as commands, so the connection ends.
+	lines.send(fmt.Sprintf("t APPEND INBOX {%d+}\r\n", commandBytes+messageBytes))
+	lines.ended()
+	lines = loggedIn(t, address, encryption)
+	lines.send(fmt.Sprintf("t LIST {%d+}\r\n", commandBytes))
+	lines.ended()
+	lines = loggedIn(t, address, encryption)
+	lines.send("t LIST {99999999999999999999+}\r\n")
+	lines.ended()
+	// Several literals of one command count together.
+	lines = loggedIn(t, address, encryption)
+	half := strings.Repeat("a", commandBytes/2)
+	lines.send(fmt.Sprintf("t LIST {%d+}\r\n%s {%d+}\r\n", len(half), half, len(half)))
+	lines.ended()
+	// Before the login, the message of an APPEND adds nothing to the bound.
+	lines = dialIMAP(t, address, encryption)
+	lines.send(fmt.Sprintf("t APPEND INBOX {%d+}\r\n", commandBytes))
+	lines.ended()
+}
+
+func TestIMAPLiteralIsDataWhateverItHolds(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := dialIMAP(t, address, encryption)
+	// The password holds lines that would log in and log out as commands.
+	password := "x\r\ns1 LOGIN " + testUser + ` "` + testPassword + `"` + "\r\ns2 LOGOUT\r\n"
+	expect(t, lines.command(fmt.Sprintf("LOGIN %s {%d+}\r\n%s", testUser, len(password), password)), "NO [AUTHENTICATIONFAILED] The login failed.")
+	lines.answered("STATUS INBOX (MESSAGES)", "BAD")
+	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+	// A marker inside a quoted string still announces a literal, and the command is outside the grammar.
+	expect(t, lines.command("CREATE \"a {4+}\r\nt9 x"), "BAD The command's arguments are outside of its grammar.")
+	expect(t, lines.succeed(`LIST "" "a*"`))
+	// The message holds a line that is a command, and the mailbox takes it as a part of the message.
+	message := "Subject: a\r\n\r\nt7 DELETE Trash\r\n"
+	lines.succeed(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
+	expect(t, lines.succeed(`LIST "" Trash`), `* LIST (\HasNoChildren \Trash) "." "Trash"`)
+}
+
 func TestIMAPServerSpeaksWithItsConnectionLimitOfClients(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	var connected []*imapLines
@@ -396,8 +449,10 @@ func TestIMAPMailboxNamesStayInsideTheDataDirectory(t *testing.T) {
 		lines.answered("CREATE "+name, "NO")
 		lines.answered("RENAME Junk "+name, "NO")
 		if name != "INBOX" && name != "inbox" && name != "Trash" {
+			lines.answered("SELECT "+name, "NO")
 			lines.answered("DELETE "+name, "NO")
 			lines.answered("STATUS "+name+" (MESSAGES)", "NO")
+			lines.answered("APPEND "+name+" {1+}\r\na", "NO")
 		}
 	}
 	if after := fileNames(t, serving.store.directory); !slices.Equal(after, before) {
@@ -458,4 +513,69 @@ func TestIMAPCreatesRenamesAndDeletesMailboxes(t *testing.T) {
 	if names := slices.Sorted(maps.Keys(reopened.mailboxes)); !slices.Equal(names, []string{"Again", "Archive", "Drafts", "INBOX", "Junk", "Sent", "Trash"}) {
 		t.Errorf("the reopened store holds %v", names)
 	}
+}
+
+func TestIMAPSelectReportsTheMailbox(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	lines.appendMessage("INBOX", `\Seen $Forwarded`, testMessage)
+	lines.appendMessage("INBOX", `\Flagged`, testMessage)
+	inbox, _ := serving.store.existing("INBOX")
+	selection := func(access string) []string {
+		return []string{
+			`* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Forwarded)`, "* 2 EXISTS", "* 0 RECENT", `* OK [UNSEEN 2] This is the first message without the \Seen flag.`,
+			`* OK [PERMANENTFLAGS (\Answered \Flagged \Deleted \Seen \Draft $Forwarded \*)] The mailbox keeps these flags and each keyword.`,
+			"* OK [UIDNEXT 3] The next message takes this UID.", fmt.Sprintf("* OK [UIDVALIDITY %d] The UIDs hold under this number.", inbox.state.UIDValidity), access,
+		}
+	}
+	expect(t, lines.command("SELECT inbox"), selection("OK [READ-WRITE] The mailbox is selected.")...)
+	expect(t, lines.command("EXAMINE INBOX"), selection("OK [READ-ONLY] The mailbox is selected for reading.")...)
+	lines.answered("STORE 1 +FLAGS (\\Deleted)", "NO")
+	lines.answered("EXPUNGE", "NO")
+	lines.succeed("CLOSE")
+	lines.answered("FETCH 1 FLAGS", "BAD")
+	lines.answered("CLOSE", "BAD")
+	// A failed SELECT leaves no mailbox selected.
+	lines.succeed("SELECT INBOX")
+	lines.answered("SELECT Absent", "NO")
+	lines.answered("FETCH 1 FLAGS", "BAD")
+	lines.succeed("SELECT INBOX")
+	lines.succeed("UNSELECT")
+	lines.answered("UNSELECT", "BAD")
+	lines.succeed("SELECT Trash")
+	expect(t, lines.succeed("CHECK"))
+}
+
+func TestIMAPExpungeRemovesDeletedMessages(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for range 6 {
+		lines.appendMessage("INBOX", "", testMessage)
+	}
+	inbox, _ := serving.store.existing("INBOX")
+	lines.succeed("SELECT INBOX")
+	lines.succeed(`STORE 2,4:6 +FLAGS.SILENT (\Deleted)`)
+	expect(t, lines.succeed("UID EXPUNGE 4:5,9"), "* 4 EXPUNGE", "* 4 EXPUNGE")
+	expect(t, lines.succeed("UID EXPUNGE 1"))
+	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{1, 2, 3, 6}) {
+		t.Errorf("after UID EXPUNGE the mailbox holds the UIDs %v", uids)
+	}
+	expect(t, lines.succeed("EXPUNGE"), "* 2 EXPUNGE", "* 3 EXPUNGE")
+	expect(t, lines.succeed("EXPUNGE"))
+	lines.answered("EXPUNGE 1", "BAD")
+	lines.answered("UID EXPUNGE a", "BAD")
+	lines.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	lines.succeed("EXAMINE INBOX")
+	lines.succeed("CLOSE")
+	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{1, 3}) {
+		t.Errorf("after CLOSE of a mailbox selected for reading it holds the UIDs %v", uids)
+	}
+	lines.succeed("SELECT INBOX")
+	lines.succeed("UNSELECT")
+	lines.succeed("SELECT INBOX")
+	lines.succeed("CLOSE")
+	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{3}) {
+		t.Errorf("after CLOSE the mailbox holds the UIDs %v", uids)
+	}
+	expect(t, lines.succeed("STATUS INBOX (MESSAGES UIDNEXT)"), `* STATUS "INBOX" (MESSAGES 1 UIDNEXT 7)`)
 }

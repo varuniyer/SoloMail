@@ -392,7 +392,7 @@ func main() {
 	}
 	// RFC 3501 section 5.4 asks for 30 minutes before a logged-in client's connection times out.
 	go func() {
-		log.Fatal((&imapServer{account: &account, store: opened, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
+		log.Fatal((&imapServer{account: &account, store: opened, messageBytes: *messageBytes, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
 			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
 	}()
 	go func() {

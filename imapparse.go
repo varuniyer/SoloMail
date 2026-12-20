@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -98,6 +99,52 @@ func parseCommand(lines, literals []string) (tag, verb string, arguments []argum
 			line = line[end:]
 		}
 	}
+}
+
+// A numberRange is one range of a sequence set. An end that the set writes as "*" is the largest
+// number in use, which firstIsLargest and lastIsLargest tell.
+type numberRange struct {
+	first, last                   uint32
+	firstIsLargest, lastIsLargest bool
+}
+
+// parseSet reads a sequence set such as "1,3:5,7:*".
+func parseSet(text string) ([]numberRange, bool) {
+	var set []numberRange
+	for _, element := range strings.Split(text, ",") {
+		first, last, isRange := strings.Cut(element, ":")
+		if !isRange {
+			last = first
+		}
+		var ends [2]uint32
+		for index, end := range []string{first, last} {
+			number, err := strconv.ParseUint(end, 10, 32)
+			if end != "*" && (err != nil || number == 0 || end[0] == '+') {
+				return nil, false
+			}
+			ends[index] = uint32(number)
+		}
+		set = append(set, numberRange{ends[0], ends[1], first == "*", last == "*"})
+	}
+	return set, true
+}
+
+// inSet tells whether the set names the number, where largest is the largest number in use.
+func inSet(set []numberRange, number, largest uint32) bool {
+	for _, element := range set {
+		// A range such as "7:*" names the largest number even where that number is below 7.
+		first, last := element.first, element.last
+		if element.firstIsLargest {
+			first = largest
+		}
+		if element.lastIsLargest {
+			last = largest
+		}
+		if number >= min(first, last) && number <= max(first, last) {
+			return true
+		}
+	}
+	return false
 }
 
 // imapString writes the text as an IMAP quoted string, or as a literal where the text holds a byte

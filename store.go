@@ -95,20 +95,25 @@ func (s *store) existing(name string) (*mailbox, bool) {
 }
 
 // A mailbox is a directory that holds a state file and one file per message, named by the UID in
-// decimal. The mutex guards every field.
+// decimal. The mutex guards every field, changes counts the flag changes in memory, and each
+// watcher is the channel of an IMAP session, which gets a value after each change.
 type mailbox struct {
 	directory string
 	mutex     sync.Mutex
 	state     mailboxState
+	changes   uint64
+	watchers  map[chan struct{}]bool
 }
 
 // A storedMessage is what a mailbox's state holds of one message: its UID, its IMAP flags, the time that
-// IMAP reports as its internal date, and the size of its file in bytes.
+// IMAP reports as its internal date, and the size of its file in bytes. changes is the mailbox's
+// count of changes at the last change of the flags, which the state file leaves out.
 type storedMessage struct {
 	UID          uint32
 	Flags        []string
 	InternalDate time.Time
 	Size         int64
+	changes      uint64
 }
 
 // A mailboxState holds the UIDVALIDITY that IMAP reports for the mailbox, the UID that its next
@@ -126,7 +131,7 @@ const temporaryPrefix = ".temporary-"
 // the UIDVALIDITY of the argument. The state keeps the messages whose
 // files the directory holds and gains each other file, with the file's modification time as its date.
 func openMailbox(directory string, uidValidity uint32) (*mailbox, error) {
-	opened := &mailbox{directory: directory}
+	opened := &mailbox{directory: directory, watchers: map[chan struct{}]bool{}}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
@@ -185,7 +190,25 @@ func (m *mailbox) messagePath(uid uint32) string {
 }
 
 func (m *mailbox) saveState() error {
-	return saveJSON(m.statePath(), m.state)
+	err := saveJSON(m.statePath(), m.state)
+	m.notify()
+	return err
+}
+
+// notify skips a watcher whose channel is full.
+func (m *mailbox) notify() {
+	for watcher := range m.watchers {
+		select {
+		case watcher <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// find returns the place of the message with the UID in the state's messages, or the place where
+// a message with that UID would stand.
+func (m *mailbox) find(uid uint32) (int, bool) {
+	return slices.BinarySearchFunc(m.state.Messages, uid, func(stored storedMessage, uid uint32) int { return cmp.Compare(stored.UID, uid) })
 }
 
 // saveJSON replaces the file with the value's JSON through a rename and returns once the disk holds

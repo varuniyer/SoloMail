@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -31,16 +32,22 @@ const (
 	loginAttempts = 3
 )
 
+// flagLimit is the number of flags that one message may carry.
+const flagLimit = 100
+
 // commandsBeforeLogin lists the commands that a client may send before its login.
 var commandsBeforeLogin = []string{"CAPABILITY", "NOOP", "LOGOUT", "ID", "LOGIN", "AUTHENTICATE"}
 
 // imapCapabilities lists what the server tells a client that it speaks.
-const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE CHILDREN SPECIAL-USE ID ENABLE"
+const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE UIDPLUS UNSELECT CHILDREN SPECIAL-USE ID ENABLE"
 
 // literalMarker matches the end of a line that announces a literal. The first group is the
 // literal's size, and the second holds the plus sign of a literal that skips the continuation
 // request (RFC 7888).
 var literalMarker = regexp.MustCompile(`\{([0-9]+)(\+?)\}$`)
+
+// systemFlags lists the flags that RFC 3501 defines and that a client may set.
+var systemFlags = []string{`\Answered`, `\Flagged`, `\Deleted`, `\Seen`, `\Draft`}
 
 // hasFlag tells whether the flags hold the flag, whatever the letters' case.
 func hasFlag(flags []string, flag string) bool {
@@ -77,6 +84,7 @@ func storedName(name string) (string, bool) {
 type imapServer struct {
 	account        *account
 	store          *store
+	messageBytes   int64
 	timeout        time.Duration
 	idleTimeout    time.Duration
 	messageTimeout time.Duration
@@ -92,6 +100,14 @@ func (s *imapServer) serve(listener net.Listener) error {
 		}
 		go s.serveConnection(socket.(*tls.Conn))
 	}
+}
+
+// A viewedMessage is a message as a session has told its client: the sequence numbers of a
+// session are the places in its list of these. changes is the mailbox's count of changes when
+// the session last told the client the flags.
+type viewedMessage struct {
+	uid     uint32
+	changes uint64
 }
 
 // serveConnection speaks IMAP with one client until either side ends the connection. The capacity
@@ -137,6 +153,105 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 		return "", false
 	}
 
+	// selected is the mailbox that the client has selected, view lists its messages as the client
+	// knows them, and nextUID is the UID above every message that the view has held. watcher is
+	// the session's channel among the mailbox's watchers.
+	var selected *mailbox
+	var view []viewedMessage
+	var nextUID uint32
+	readOnly := false
+	watcher := make(chan struct{}, 1)
+	deselect := func() {
+		if selected != nil {
+			selected.mutex.Lock()
+			delete(selected.watchers, watcher)
+			selected.mutex.Unlock()
+			selected, view = nil, nil
+		}
+	}
+	defer deselect()
+	// announced lists the flags that the client has seen in a FLAGS response for the selected
+	// mailbox, and announce sends a new response before the first message data with another keyword.
+	var announced []string
+	announce := func(flags []string) {
+		known := len(announced)
+		for _, flag := range flags {
+			if !hasFlag(announced, flag) {
+				announced = append(announced, flag)
+			}
+		}
+		if len(announced) > known {
+			untagged("FLAGS (%s)", strings.Join(announced, " "))
+		}
+	}
+	reportFlags := func(position int, stored storedMessage) {
+		announce(stored.Flags)
+		untagged("%d FETCH (UID %d FLAGS (%s))", position+1, stored.UID, strings.Join(stored.Flags, " "))
+	}
+	// report tells the client what has changed in the selected mailbox since the view's last
+	// state: the flags that changed, the messages that arrived, and, where expunges is true, the
+	// messages that are gone. A command that takes sequence numbers leaves expunges false (RFC 3501 section 7.4.1).
+	report := func(expunges bool) {
+		selected.mutex.Lock()
+		defer selected.mutex.Unlock()
+		kept := view[:0]
+		for _, viewed := range view {
+			index, found := selected.find(viewed.uid)
+			if !found && expunges {
+				untagged("%d EXPUNGE", len(kept)+1)
+				continue
+			}
+			if found && selected.state.Messages[index].changes != viewed.changes {
+				viewed.changes = selected.state.Messages[index].changes
+				reportFlags(len(kept), selected.state.Messages[index])
+			}
+			kept = append(kept, viewed)
+		}
+		arrived, _ := selected.find(nextUID)
+		for _, stored := range selected.state.Messages[arrived:] {
+			kept = append(kept, viewedMessage{stored.UID, stored.changes})
+		}
+		if arrived < len(selected.state.Messages) {
+			untagged("%d EXISTS", len(kept))
+		}
+		view, nextUID = kept, max(nextUID, selected.state.NextUID)
+	}
+	// remove saves the state of the selected mailbox only where it removed a message.
+	remove := func(removable func(storedMessage) bool) error {
+		selected.mutex.Lock()
+		defer selected.mutex.Unlock()
+		kept := slices.DeleteFunc(slices.Clone(selected.state.Messages), removable)
+		if len(kept) == len(selected.state.Messages) {
+			return nil
+		}
+		for _, stored := range selected.state.Messages {
+			if removable(stored) {
+				if err := os.Remove(selected.messagePath(stored.UID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		selected.state.Messages = kept
+		return selected.saveState()
+	}
+	// storableFlags returns the flags that the arguments name, the system flags in the case of RFC
+	// 3501, and false for a flag that a client cannot set.
+	storableFlags := func(given []argument) ([]string, bool) {
+		flags := []string{}
+		for _, flag := range given {
+			name := flag.text
+			if system := slices.IndexFunc(systemFlags, func(system string) bool { return strings.EqualFold(system, name) }); system >= 0 {
+				name = systemFlags[system]
+			} else if flag.isString || flag.list != nil || name == "" || strings.ContainsAny(name, `\[]`) {
+				return nil, false
+			}
+			if !hasFlag(flags, name) {
+				flags = append(flags, name)
+			}
+		}
+		return flags, true
+	}
+
 	authenticated, ending := false, false
 	failedLogins, commands := 0, 0
 	untagged("OK [CAPABILITY %s] imaild is ready.", imapCapabilities)
@@ -157,6 +272,9 @@ commands:
 		lines, literals := []string{line}, []string(nil)
 		budget := int64(commandBytes - len(line))
 		words := strings.Fields(line)
+		if authenticated && len(words) > 1 && strings.EqualFold(words[1], "APPEND") {
+			budget += s.messageBytes
+		}
 		for marker := literalMarker.FindStringSubmatch(line); marker != nil; marker = literalMarker.FindStringSubmatch(line) {
 			size, err := strconv.ParseInt(marker[1], 10, 64)
 			if err != nil || size > budget {
@@ -195,7 +313,12 @@ commands:
 			untagged("BAD A command begins with a tag and a name.")
 			continue
 		}
+		byUID := strings.HasPrefix(verb, "UID ")
+		// answer ends the command. Before it, a client with a selected mailbox learns what has changed there.
 		answer := func(status, text string) {
+			if selected != nil {
+				report(byUID || !slices.Contains([]string{"STORE"}, verb))
+			}
 			fmt.Fprintf(writer, "%s %s %s\r\n", tag, status, text)
 		}
 		// texts returns the text of each argument where the command has that many arguments, each an atom or a string.
@@ -231,12 +354,15 @@ commands:
 		case !authenticated && !slices.Contains(commandsBeforeLogin, verb):
 			answer("BAD", "Before the login this server takes "+strings.Join(commandsBeforeLogin, ", ")+".")
 			continue
+		case selected == nil && slices.Contains([]string{"CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "UID EXPUNGE", "STORE", "UID STORE"}, verb):
+			answer("BAD", "The command works on a selected mailbox.")
+			continue
 		}
 		switch verb {
 		case "CAPABILITY":
 			untagged("CAPABILITY %s", imapCapabilities)
 			answer("OK", "These are the server's capabilities.")
-		case "NOOP", "SUBSCRIBE", "UNSUBSCRIBE":
+		case "NOOP", "CHECK", "SUBSCRIBE", "UNSUBSCRIBE":
 			answer("OK", "The server did nothing.")
 		case "ID":
 			untagged(`ID ("name" "imaild")`)
@@ -245,6 +371,7 @@ commands:
 			untagged("ENABLED")
 			answer("OK", "The server has no extension to enable.")
 		case "LOGOUT":
+			deselect()
 			untagged("BYE The server closes the connection.")
 			answer("OK", "The session has ended.")
 			ending = true
@@ -369,9 +496,12 @@ commands:
 			case holdsBelow(slices.Collect(maps.Keys(s.store.mailboxes)), name):
 				refusal = errors.New("[HASCHILDREN] The mailboxes below this one go first.")
 			default:
+				// A session that has selected the mailbox sees each of its messages go.
 				delete(s.store.mailboxes, name)
 				deleted.mutex.Lock()
 				err = os.RemoveAll(deleted.directory)
+				deleted.state.Messages = nil
+				deleted.notify()
 				deleted.mutex.Unlock()
 			}
 			s.store.mutex.Unlock()
@@ -469,6 +599,205 @@ commands:
 			}
 			untagged("STATUS %s (%s)", imapString(name), strings.Join(items, " "))
 			answer("OK", "These are the mailbox's counts.")
+		case "SELECT", "EXAMINE":
+			deselect()
+			names, shaped := texts(1)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			name, _ := storedName(names[0])
+			opened, found := s.store.existing(name)
+			if !found {
+				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
+				break
+			}
+			opened.mutex.Lock()
+			opened.watchers[watcher] = true
+			flags := slices.Clone(systemFlags)
+			firstUnseen, anyUnseen := 0, false
+			for index, stored := range opened.state.Messages {
+				view = append(view, viewedMessage{stored.UID, stored.changes})
+				for _, flag := range stored.Flags {
+					if !hasFlag(flags, flag) {
+						flags = append(flags, flag)
+					}
+				}
+				if !anyUnseen && !hasFlag(stored.Flags, `\Seen`) {
+					firstUnseen, anyUnseen = index+1, true
+				}
+			}
+			nextUID = opened.state.NextUID
+			opened.mutex.Unlock()
+			announced = nil
+			announce(flags)
+			untagged("%d EXISTS", len(view))
+			untagged("0 RECENT")
+			if anyUnseen {
+				untagged("OK [UNSEEN %d] This is the first message without the \\Seen flag.", firstUnseen)
+			}
+			untagged(`OK [PERMANENTFLAGS (%s \*)] The mailbox keeps these flags and each keyword.`, strings.Join(flags, " "))
+			untagged("OK [UIDNEXT %d] The next message takes this UID.", nextUID)
+			untagged("OK [UIDVALIDITY %d] The UIDs hold under this number.", opened.state.UIDValidity)
+			selected, readOnly = opened, verb == "EXAMINE"
+			if readOnly {
+				answer("OK", "[READ-ONLY] The mailbox is selected for reading.")
+			} else {
+				answer("OK", "[READ-WRITE] The mailbox is selected.")
+			}
+		case "CLOSE", "UNSELECT":
+			var err error
+			if verb == "CLOSE" && !readOnly {
+				err = remove(func(stored storedMessage) bool { return hasFlag(stored.Flags, `\Deleted`) })
+			}
+			deselect()
+			if err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to remove the deleted messages.")
+				break
+			}
+			answer("OK", "No mailbox is selected now.")
+		case "EXPUNGE", "UID EXPUNGE":
+			set, isSet := []numberRange{{first: 1, lastIsLargest: true}}, len(arguments) == 0
+			if byUID && len(arguments) == 1 {
+				set, isSet = parseSet(arguments[0].text)
+			}
+			if !isSet {
+				outsideGrammar()
+				break
+			}
+			if readOnly {
+				answer("NO", "The mailbox is selected for reading.")
+				break
+			}
+			if err := remove(func(stored storedMessage) bool {
+				return hasFlag(stored.Flags, `\Deleted`) && inSet(set, stored.UID, math.MaxUint32)
+			}); err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to remove the deleted messages.")
+				break
+			}
+			answer("OK", "The deleted messages are gone.")
+		case "APPEND":
+			last := len(arguments) - 1
+			if last < 1 || last > 3 || arguments[0].list != nil || !arguments[last].isString {
+				outsideGrammar()
+				break
+			}
+			// A list of flags may stand before the message, and a date after the list or in its place.
+			flags, valid := []string{}, true
+			internalDate := time.Now()
+			for index, optional := range arguments[1:last] {
+				var err error
+				if optional.list != nil && index == 0 {
+					flags, valid = storableFlags(optional.list)
+				} else if optional.isString && index == last-2 {
+					internalDate, err = time.Parse("_2-Jan-2006 15:04:05 -0700", optional.text)
+				} else {
+					valid = false
+				}
+				valid = valid && err == nil
+			}
+			if !valid || arguments[last].text == "" {
+				outsideGrammar()
+				break
+			}
+			name, _ := storedName(arguments[0].text)
+			target, found := s.store.existing(name)
+			if !found {
+				answer("NO", "[TRYCREATE] The server holds no mailbox of that name.")
+				break
+			}
+			uid, err := target.deliver(strings.NewReader(arguments[last].text), flags, internalDate)
+			if err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to store the message.")
+				break
+			}
+			answer("OK", fmt.Sprintf("[APPENDUID %d %d] The disk holds the message.", target.state.UIDValidity, uid))
+		case "STORE", "UID STORE":
+			if len(arguments) < 3 {
+				outsideGrammar()
+				break
+			}
+			set, isSet := parseSet(arguments[0].text)
+			// named holds the places in the view of the messages that the set names.
+			var named []int
+			for position, viewed := range view {
+				number, largest := uint32(position+1), uint32(len(view))
+				if byUID {
+					number, largest = viewed.uid, view[len(view)-1].uid
+				}
+				if inSet(set, number, largest) {
+					named = append(named, position)
+				}
+			}
+			operation, silent := strings.CutSuffix(strings.ToUpper(arguments[1].text), ".SILENT")
+			flagArguments := arguments[2:]
+			if len(flagArguments) == 1 && flagArguments[0].list != nil {
+				flagArguments = flagArguments[0].list
+			}
+			flags, valid := storableFlags(flagArguments)
+			if !isSet || !valid || !byUID && slices.ContainsFunc(set, func(element numberRange) bool {
+				return len(view) == 0 || int(element.first) > len(view) || int(element.last) > len(view)
+			}) || !slices.Contains([]string{"FLAGS", "+FLAGS", "-FLAGS"}, operation) {
+				outsideGrammar()
+				break
+			}
+			if readOnly {
+				answer("NO", "The mailbox is selected for reading.")
+				break
+			}
+			selected.mutex.Lock()
+			var err error
+			someChanged, overLimit := false, false
+			for _, position := range named {
+				index, found := selected.find(view[position].uid)
+				if !found {
+					continue
+				}
+				stored := &selected.state.Messages[index]
+				updated := flags
+				if operation == "+FLAGS" {
+					updated = slices.Clone(stored.Flags)
+					for _, flag := range flags {
+						if !hasFlag(updated, flag) {
+							updated = append(updated, flag)
+						}
+					}
+				} else if operation == "-FLAGS" {
+					updated = slices.DeleteFunc(slices.Clone(stored.Flags), func(flag string) bool { return hasFlag(flags, flag) })
+				}
+				if len(updated) > flagLimit {
+					overLimit = true
+					continue
+				}
+				if !slices.Equal(updated, stored.Flags) {
+					selected.changes++
+					// A silent change stays unreported where the client knew the flags before it.
+					if silent && view[position].changes == stored.changes {
+						view[position].changes = selected.changes
+					}
+					stored.Flags, stored.changes, someChanged = updated, selected.changes, true
+				}
+				if !silent {
+					view[position].changes = stored.changes
+					reportFlags(position, *stored)
+				}
+			}
+			if someChanged {
+				err = selected.saveState()
+			}
+			selected.mutex.Unlock()
+			switch {
+			case err != nil:
+				log.Print(err)
+				answer("NO", "The server failed to store the flags.")
+			case overLimit:
+				answer("NO", fmt.Sprintf("[LIMIT] A message carries at most %d flags.", flagLimit))
+			default:
+				answer("OK", "The messages carry their new flags.")
+			}
 		default:
 			answer("BAD", "This server takes the commands of IMAP4rev1 and of its capabilities.")
 		}
