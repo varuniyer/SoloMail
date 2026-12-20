@@ -1,3 +1,5 @@
+ioctl 0x5401 
+ioctl 0x5402 
 syscall 285
 syscall 424
 syscall 434
@@ -42,6 +44,7 @@ syscall SYS_GETSOCKNAME
 syscall SYS_GETSOCKOPT
 syscall SYS_GETTID
 syscall SYS_GETUID
+syscall SYS_IOCTL
 syscall SYS_KILL
 syscall SYS_LINKAT
 syscall SYS_LISTEN

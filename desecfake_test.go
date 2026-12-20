@@ -24,16 +24,18 @@ type fakeToken struct {
 	policies []desecPolicy
 }
 
-// A fakeDesec answers solomail's requests to deSEC's API for one account, by the rules of
-// desec-stack's source and deSEC's documentation. now ages the tokens, throttled counts the coming
-// requests that get a 429 answer, and changes lists each request that changed the account.
+// A fakeDesec answers solomail's requests to deSEC's API for one account by deSEC's rules. now
+// ages the tokens, throttled counts the coming 429 answers, before runs ahead of each request,
+// changes lists each changing request with its token's name, and removed holds the deleted tokens.
 type fakeDesec struct {
 	mutex         sync.Mutex
 	tokens        []*fakeToken
 	zones         map[string][]desecRRset
 	now           func() time.Time
 	throttled     int
+	before        func(*http.Request)
 	changes       []string
+	removed       []*fakeToken
 	tokensCreated int
 }
 
@@ -48,6 +50,9 @@ var everyAddress = []string{"0.0.0.0/0", "::/0"}
 var durationSyntax = regexp.MustCompile(`^(?:(\d+) )?(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.\d{1,6})?$`)
 
 func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if a.before != nil {
+		a.before(request)
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	answer := func(status int, value any) {
@@ -93,7 +98,7 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 
 	segments := strings.Split(strings.Trim(strings.TrimPrefix(request.URL.Path, "/api/v1/"), "/"), "/")
 	changed := func() {
-		a.changes = append(a.changes, request.Method+" "+request.URL.Path)
+		a.changes = append(a.changes, request.Method+" "+request.URL.Path+" under "+token.Name)
 	}
 	switch {
 	case segments[0] == "auth" && !token.manages:
@@ -138,9 +143,9 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		changed()
 		answer(http.StatusCreated, added.desecToken)
 	case len(segments) == 3 && segments[0] == "auth" && request.Method == http.MethodDelete:
-		before := len(a.tokens)
-		a.tokens = slices.DeleteFunc(a.tokens, func(held *fakeToken) bool { return held.ID == segments[2] })
-		if len(a.tokens) < before {
+		if place := slices.IndexFunc(a.tokens, func(held *fakeToken) bool { return held.ID == segments[2] }); place >= 0 {
+			a.removed = append(a.removed, a.tokens[place])
+			a.tokens = slices.Delete(a.tokens, place, place+1)
 			changed()
 		}
 		answer(http.StatusNoContent, nil)

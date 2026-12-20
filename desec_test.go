@@ -80,7 +80,7 @@ func TestDesecReadsAndWritesRRsets(t *testing.T) {
 	if _, err := management.rrsets(ctx, "example.com"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("a zone of another account: %v", err)
 	}
-	if want := []string{"PATCH /api/v1/domains/example.org/rrsets/", "PATCH /api/v1/domains/example.org/rrsets/"}; !slices.Equal(account.changes, want) {
+	if want := []string{"PATCH /api/v1/domains/example.org/rrsets/ under management", "PATCH /api/v1/domains/example.org/rrsets/ under management"}; !slices.Equal(account.changes, want) {
 		t.Errorf("changes = %v", account.changes)
 	}
 }

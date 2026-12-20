@@ -1,6 +1,6 @@
-// The solomail command receives one person's mail over SMTP with STARTTLS and stores each message as
-// a file in a mailbox directory under a data directory. It hands that person's own messages from a
-// submission listener to an SMTP relay. "solomail hash" prints the hash of a password on standard input.
+// The solomail command receives one person's mail over SMTP, stores it as files, and hands that
+// person's own messages to an SMTP relay. "solomail hash" prints the hash of a password on standard
+// input, and "solomail dns" writes the server's DNS records to deSEC.
 package main
 
 import (
@@ -19,9 +19,11 @@ import (
 	"net/http"
 	"net/mail"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -296,6 +298,16 @@ func main() {
 		fmt.Println(hash)
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "dns" {
+		// A signal ends the command's requests, and the command then deletes the token of its run.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		err := dnsCommand(ctx, os.Args[2:], os.Stdin, os.Stdout, nil)
+		stop()
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
 	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission over TLS on")
 	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP over TLS on")
@@ -319,8 +331,7 @@ func main() {
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy")
-	mtaSTSMode := flag.String("mta-sts-mode", "enforce", "mode of the MTA-STS policy: enforce, testing, or none")
-	mtaSTSMaxAge := flag.Int("mta-sts-max-age", 604800, "number of seconds that a sender may cache the MTA-STS policy")
+	mtaSTSPolicy := mtaSTSFlags(flag.CommandLine)
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
@@ -400,7 +411,7 @@ func main() {
 			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
 	}()
 	if *mtaSTSListen != "" {
-		policy, err := mtaSTSPolicy(*mtaSTSMode, *hostname, *mtaSTSMaxAge)
+		policy, err := mtaSTSPolicy(*hostname)
 		if err != nil {
 			log.Fatal(err)
 		}

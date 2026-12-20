@@ -69,8 +69,8 @@ type desecPolicy struct {
 	PermWrite bool    `json:"perm_write"`
 }
 
-// request sends the body as JSON and reads a 2xx answer's JSON into the answer. It waits as long
-// as a 429 answer's Retry-After header says, up to an hour, and then sends the request again.
+// request sends the body as JSON and reads a 2xx answer's JSON into the answer. An answer other
+// than 2xx and 429 is an error.
 func (d desec) request(ctx context.Context, method, path string, body, answer any) error {
 	if !strings.HasPrefix(d.api, "https://") {
 		return errors.New("The URL of deSEC's API must begin with https://.")
@@ -188,4 +188,40 @@ func (d desec) createToken(ctx context.Context, token desecToken, permitted [][3
 		}
 	}
 	return created, nil
+}
+
+// txtRecord returns the text as a TXT record in presentation format, in quoted strings of at most
+// 255 bytes, which is the longest string that a TXT record holds (RFC 1035 section 3.3.14).
+func txtRecord(text string) string {
+	var quoted []string
+	for first := true; first || text != ""; first = false {
+		length := min(len(text), 255)
+		quoted = append(quoted, `"`+strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text[:length])+`"`)
+		text = text[length:]
+	}
+	return strings.Join(quoted, " ")
+}
+
+// txtContent returns the text that a TXT record in presentation format holds: the bytes of its
+// quoted strings in a row, with each escape of RFC 1035 section 5.1 read as the byte that it states.
+func txtContent(record string) string {
+	var content strings.Builder
+	quoted := false
+	for index := 0; index < len(record); index++ {
+		switch character := record[index]; {
+		case character == '"':
+			quoted = !quoted
+		case character == '\\' && index+1 < len(record):
+			if decimal, err := strconv.ParseUint(record[index+1:min(index+4, len(record))], 10, 8); err == nil && index+3 < len(record) {
+				content.WriteByte(byte(decimal))
+				index += 3
+			} else {
+				index++
+				content.WriteByte(record[index])
+			}
+		case quoted:
+			content.WriteByte(character)
+		}
+	}
+	return content.String()
 }
