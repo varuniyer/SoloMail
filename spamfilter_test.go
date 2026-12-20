@@ -203,3 +203,51 @@ func FuzzReadSpamFilterState(f *testing.F) {
 		}
 	})
 }
+
+// BenchmarkSpamFilterAtItsLimits measures a filter that holds its limits of tokens and of trained
+// messages on a message of messageTokens words: its tokens, its score, and a training that
+// changes the state and saves it. The training reports the state file's size.
+func BenchmarkSpamFilterAtItsLimits(b *testing.B) {
+	path := filepath.Join(b.TempDir(), spamFilterName)
+	filter := openSpamFilter(path, serverName)
+	filter.state.Spam, filter.state.Ham = uint64(2*filter.messageLimit), uint64(2*filter.messageLimit)
+	for number := range uint64(filter.tokenLimit) {
+		filter.state.Tokens[fmt.Sprintf("body:word%d", number)] = tokenCounts{2 + number%7, 2 + number%5, number}
+	}
+	for number := range uint64(filter.messageLimit) {
+		filter.state.Messages[fmt.Sprintf("%064d", number)] = trainedMessage{"spam", number}
+	}
+	var text strings.Builder
+	for number := range messageTokens {
+		fmt.Fprintf(&text, "word%d ", number)
+	}
+	message := []byte("Content-Type: text/plain\r\n\r\n" + text.String())
+	file := filepath.Join(b.TempDir(), "message")
+	if err := os.WriteFile(file, message, 0o600); err != nil {
+		b.Fatal(err)
+	}
+	tokens := tokenize(message, serverName)
+	b.Run("tokenize", func(b *testing.B) {
+		for range b.N {
+			tokenize(message, serverName)
+		}
+	})
+	b.Run("score", func(b *testing.B) {
+		for range b.N {
+			if _, trained := filter.score(tokens); !trained {
+				b.Fatal("the filter gave no verdict")
+			}
+		}
+	})
+	b.Run("train", func(b *testing.B) {
+		// Each second training replaces the one before it, so each one changes the state and writes the file.
+		for turn := range b.N {
+			filter.train(map[string]string{file: []string{"spam", "ham"}[turn%2]})
+		}
+		information, err := os.Stat(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(information.Size()), "state-bytes")
+	})
+}

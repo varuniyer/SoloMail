@@ -63,3 +63,5 @@ The test also trains five filters on the first messages of a shuffled SpamAssass
 | 100 | 2.1% | 88% |
 | 200 | 1.0% | 92% |
 | 500 | 0.6% | 95% |
+
+`BenchmarkSpamFilterAtItsLimits` measured a filter at both limits on a message of 1,000 tokens on the development machine: about 0.2 ms for the tokens, 0.04 ms for the score, and 50 ms for a training, which writes a state file of 9.7 MB. The slowest message of the tokenizer's tests, 262,144 bytes of commas in a `To` field, took 0.3 seconds, and `TestTokenizeBoundsWhatItReads` requires its tokens within five seconds.
