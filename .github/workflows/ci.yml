@@ -36,6 +36,7 @@ jobs:
       - run: go build -o solomail . && client-tests/swaks.sh ./solomail && client-tests/mbsync.sh ./solomail
       - run: podman run --rm --init --volume "$PWD:/solomail:ro" docker.io/library/debian:13-slim /solomail/client-tests/imaptest.sh /solomail/solomail
       - run: client-tests/pebble.sh ./solomail
+      - run: client-tests/spambayes.sh
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined

@@ -20,7 +20,8 @@ func tokenProbability(spam, ham, spamTotal, hamTotal uint64) float64 {
 		return assumedProbability
 	}
 	messages := float64(spam+ham) / messageUnits
-	return (strength*assumedProbability + messages*(spamRatio/(spamRatio+hamRatio))) / (strength + messages)
+	// Each conversion rounds its product, so the compiler keeps each product separate from the sum on arm64.
+	return (float64(strength*assumedProbability) + float64(messages*(spamRatio/(spamRatio+hamRatio)))) / (strength + messages)
 }
 
 // chiSquareTail returns the probability that a chi-square variable with an even number of degrees
