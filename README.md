@@ -49,7 +49,7 @@ curl --cacert certificate.pem --user me 'imaps://localhost:9930/INBOX;UID=1'
 
 - [Receiving mail](docs/receiving-mail.md) covers the SMTP listener, its limits, the blocklists, and the SPF, DKIM, and DMARC checks.
 - [Submission](docs/submission.md) covers the listener for the mail that the user sends and the DKIM signature of that mail.
-- [Spam filter](docs/spam-filter.md) covers the score that the statistical spam filter gives a message and the tokens that it reads from one.
+- [Spam filter](docs/spam-filter.md) covers the statistical spam filter: its score, its tokens, its training, and its state file.
 - [IMAP](docs/imap.md) covers the IMAP listener, its capabilities, its limits, and its commands.
 - [DNS records](docs/dns-records.md) covers `solomail dns`, which writes the server's DNS records to deSEC and creates the server's deSEC token.
 - [Certificates](docs/certificates.md) covers the two sources of the TLS certificate, the ACME client, the renewals, and the TLSA record.

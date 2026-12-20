@@ -8,4 +8,4 @@ Each process holds a mailbox's state in memory and writes the whole file once fo
 
 The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds JSON: the MAIL FROM address, the RCPT addresses that the message still waits to reach, the time of the submission, and a sentence about each recipient that failed. solomail syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
 
-A server that obtains its certificate itself keeps one more file in the data directory (see [Certificates](certificates.md)).
+The spam filter keeps its state in a file of the data directory (see [Spam filter](spam-filter.md)). A server that obtains its certificate itself keeps one more file in the data directory (see [Certificates](certificates.md)).

@@ -19,7 +19,7 @@ func tokenProbability(spam, ham, spamTotal, hamTotal uint64) float64 {
 	if spamRatio+hamRatio == 0 {
 		return assumedProbability
 	}
-	messages := float64(spam+ham) / 2
+	messages := float64(spam+ham) / messageUnits
 	return (strength*assumedProbability + messages*(spamRatio/(spamRatio+hamRatio))) / (strength + messages)
 }
 
