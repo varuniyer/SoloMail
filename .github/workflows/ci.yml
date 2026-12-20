@@ -34,6 +34,7 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - run: sudo apt-get install --yes --no-install-recommends swaks libnet-ssleay-perl isync
       - run: go build -o imaild . && client-tests/swaks.sh ./imaild && client-tests/mbsync.sh ./imaild
+      - run: podman run --rm --init --volume "$PWD:/imaild:ro" docker.io/library/debian:13-slim /imaild/client-tests/imaptest.sh /imaild/imaild
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined
