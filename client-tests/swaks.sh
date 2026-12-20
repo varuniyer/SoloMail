@@ -15,7 +15,7 @@ openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
 # The relay is an imaild whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-password"
 "$imaild" hash < "$work/relay-password" > "$work/relay-password-hash"
-"$imaild" -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -data "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
+"$imaild" -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -imap-listen 127.0.0.1:9932 -data "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
     -user relay-user -password-hash "$work/relay-password-hash" -relay localhost:1 -relay-user unused -relay-password "$work/relay-password" \
     -dkim-domain example.net -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" &
 relay=$!
