@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
@@ -1039,6 +1040,65 @@ func BenchmarkIMAPMailboxOf5000Messages(b *testing.B) {
 			}
 		})
 	}
+}
+
+// FuzzIMAPSession sends the bytes to a server after a login, on a store that holds two messages,
+// and requires the server to answer every line and to end with the connection.
+func FuzzIMAPSession(f *testing.F) {
+	for _, seed := range []string{
+		"a SELECT INBOX\r\na FETCH 1:* (FLAGS UID INTERNALDATE RFC822.SIZE ENVELOPE BODY BODYSTRUCTURE BODY[1.2.MIME]<1.2> RFC822)\r\n",
+		"a EXAMINE INBOX\r\na UID SEARCH CHARSET UTF-8 OR (NOT SEEN) (SENTBEFORE 1-Jan-2026 HEADER a b 1:* UID 2:*)\r\n",
+		"a SELECT INBOX\r\na UID STORE 1:* +FLAGS.SILENT (\\Deleted $a)\r\na UID EXPUNGE 2\r\na CLOSE\r\n",
+		"a APPEND INBOX (\\Seen) \" 1-Jan-2026 00:00:00 +0000\" {12+}\r\nSubject: a\r\n\r\na COPY 1 Trash\r\n",
+		"a SELECT INBOX\r\na MOVE 1:2 Trash\r\na UID COPY * INBOX\r\na IDLE\r\nDONE\r\na NOOP\r\n",
+		"a CREATE a.b.c\r\na RENAME a x.y\r\na DELETE x.y.b.c\r\na LIST \"\" \"*%*\"\r\na LSUB x *\r\na STATUS x (MESSAGES UNSEEN)\r\n",
+		"a LIST {3}\r\nabc {1+}\r\n*\r\na ID NIL\r\na ENABLE x\r\na NAMESPACE\r\na UNSELECT\r\na CHECK\r\na LOGOUT\r\n",
+		"a AUTHENTICATE PLAIN\r\n*\r\na LOGIN a b\r\n",
+	} {
+		f.Add([]byte(seed))
+	}
+	passwordHash, err := hashPassword(testPassword, 1)
+	if err != nil {
+		f.Fatal(err)
+	}
+	account, err := accountOf(testUser, passwordHash)
+	if err != nil {
+		f.Fatal(err)
+	}
+	certificate, roots := testCertificate(f, net.IPv4(127, 0, 0, 1))
+	f.Fuzz(func(t *testing.T, sent []byte) {
+		data, err := openStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox, _ := data.existing("INBOX")
+		for _, content := range comparedMessages[1:] {
+			if _, err := inbox.deliver(strings.NewReader(content), nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		serving := &imapServer{account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: timeout, messageTimeout: timeout, connections: make(chan struct{}, 1)}
+		clientEnd, serverEnd := net.Pipe()
+		client := tls.Client(clientEnd, &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"})
+		ended := make(chan struct{})
+		go func() {
+			serving.serveConnection(tls.Server(serverEnd, &tls.Config{Certificates: []tls.Certificate{certificate}}))
+			close(ended)
+		}()
+		answered := make(chan []byte)
+		go func() {
+			answers, _ := io.ReadAll(client)
+			answered <- answers
+		}()
+		// The server reads each byte before the write returns, and the closed connection ends its next read.
+		client.Write(append([]byte("a LOGIN "+testUser+" \""+testPassword+"\"\r\n"), sent...))
+		clientEnd.Close()
+		<-ended
+		answers := <-answered
+		if !bytes.HasPrefix(answers, []byte("* OK [CAPABILITY ")) {
+			t.Errorf("the server greeted with %q", answers)
+		}
+	})
 }
 
 // TestIMAPAnswersWhatImaptestFound holds the cases in which Dovecot's imaptest found a fault.
