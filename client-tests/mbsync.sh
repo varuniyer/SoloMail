@@ -13,7 +13,7 @@ serve me -listen 127.0.0.1:2528 -submission-listen 127.0.0.1:4653 -imap-listen "
 await "$port"
 # synchronize takes the name of the tree that mbsync synchronizes with the server.
 synchronize() {
-    printf '%s\n' "IMAPAccount server" "Host localhost" "Port $port" "User me" "PassCmd \"cat $work/me-password\"" "TLSType IMAPS" "CertificateFile $work/certificate.pem" "" \
+    printf '%s\n' "IMAPAccount server" "Host localhost" "Port $port" "User me" "PassCmd \"cat $work/me-password\"" "SSLType IMAPS" "CertificateFile $work/certificate.pem" "" \
         "IMAPStore server" "Account server" "" "MaildirStore tree" "Path $work/$1/" "Inbox $work/$1/INBOX" "SubFolders Verbatim" "" \
         "Channel both" "Far :server:" "Near :tree:" "Patterns *" "Create Both" "Expunge Both" "SyncState *" > "$work/mbsyncrc"
     mbsync --config "$work/mbsyncrc" --all --quiet
