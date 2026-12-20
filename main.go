@@ -1,10 +1,9 @@
 // The solomail command receives one person's mail over SMTP, stores it as files, and hands that
-// person's own messages to an SMTP relay. "solomail hash" prints the hash of a password on standard
-// input, and "solomail dns" writes the server's DNS records to deSEC.
+// person's own messages to an SMTP relay. "solomail hash" prints the hash of a password that it
+// reads from a terminal with the echo off, and "solomail dns" writes the server's DNS records to deSEC.
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto"
@@ -312,9 +311,15 @@ func (s *deliverySession) reset() {
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "hash" {
-		password, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		// A signal ends the read, which turns the terminal's echo on again.
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		password, err := readSecret(ctx, os.Stdin, "Password: ")
+		stop()
+		if err != nil {
+			log.Fatal(err)
+		}
 		// The count is the one that OWASP's Password Storage Cheat Sheet gives for PBKDF2-HMAC-SHA-256.
-		hash, err := hashPassword(strings.TrimRight(password, "\r\n"), 600_000)
+		hash, err := hashPassword(password, 600_000)
 		if err != nil {
 			log.Fatal(err)
 		}

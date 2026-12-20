@@ -18,7 +18,8 @@ cp "$work/pebble/test/certs/localhost/cert.pem" "$work/files/pebble-certificate.
 cp "$work/pebble/test/certs/localhost/key.pem" "$work/files/pebble-key.pem"
 cp "$work/pebble/test/certs/pebble.minica.pem" "$work/files/pebble-authority.pem"
 cp "$solomail" "$work/files/solomail"
-printf 'a-password-of-the-test' | "$solomail" hash > "$work/files/password-hash"
+# "solomail hash" reads the password from a terminal alone, so script runs it on a pseudo-terminal.
+script --quiet --return --command "'$solomail' hash > '$work/files/password-hash'" /dev/null <<< 'a-password-of-the-test' > /dev/null
 openssl genpkey -algorithm ed25519 -out "$work/files/dkim-key.pem"
 podman run --rm --init --security-opt label=disable --volume "$work/files:/files:ro" --env SOLOMAIL_PEBBLE=/files docker.io/library/debian:13-slim \
     /files/solomail-test -test.run '^TestPebble$' -test.timeout 10m

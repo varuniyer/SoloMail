@@ -11,7 +11,8 @@ openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
 # serve starts an solomail for the user that its first argument names, whose password the file
 # $work/<user>-password holds, with the flags that follow.
 serve() {
-    "$solomail" hash < "$work/$1-password" > "$work/$1-password-hash"
+    # "solomail hash" reads the password from a terminal alone, so script runs it on a pseudo-terminal.
+    script --quiet --return --command "'$solomail' hash > '$work/$1-password-hash'" /dev/null <<< "$(< "$work/$1-password")" > /dev/null
     "$solomail" -user "$1" -password-hash "$work/$1-password-hash" -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" "${@:2}" &
     servers+=($!)
 }

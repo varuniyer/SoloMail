@@ -12,13 +12,13 @@ These steps start a server on loopback, deliver one message to it, and read the 
 go build
 ```
 
-2. Make a certificate for `localhost`, a DKIM key, and the hash of a password that you type as one line:
+2. Make a certificate for `localhost`, a DKIM key, and the hash of a password that you type at the prompt of `solomail hash`, which hides the typed characters:
 
 ```
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=localhost \
     -addext subjectAltName=DNS:localhost -keyout key.pem -out certificate.pem
 openssl genpkey -algorithm ed25519 -out dkim-key.pem
-stty -echo; ./solomail hash > password-hash; stty echo
+./solomail hash > password-hash
 ```
 
 3. Start the server. The relay's flags are placeholders here, because the server connects to its relay only for a submitted message (see [Running it](docs/running.md) for the command with a real relay):
