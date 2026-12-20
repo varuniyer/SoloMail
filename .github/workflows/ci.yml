@@ -46,9 +46,9 @@ jobs:
         run: |
           "$RUNNER_TEMP/python-checks/bin/pip" install ruff
           "$RUNNER_TEMP/python-checks/bin/ruff" format --check client-tests
-      - name: Fail when the newest basedpyright reports an error or a warning in client-tests, with SpamBayes's source on its path.
+      - name: Fail when the newest basedpyright reports an error or a warning in client-tests, with the newest pydantic installed and SpamBayes's source on its path.
         run: |
-          "$RUNNER_TEMP/python-checks/bin/pip" install basedpyright
+          "$RUNNER_TEMP/python-checks/bin/pip" install basedpyright pydantic
           client-tests/fetch-spambayes.sh "$RUNNER_TEMP/spambayes"
           PYTHONPATH="$RUNNER_TEMP/spambayes/spambayes" "$RUNNER_TEMP/python-checks/bin/basedpyright" --warnings --pythonpath "$RUNNER_TEMP/python-checks/bin/python" --project client-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
