@@ -2,16 +2,6 @@
 
 solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. The binary holds solomail's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
-## Storage
-
-Each mailbox is a directory under the data directory. Each message is one file in its mailbox's directory, named by its UID in decimal. The directory's `.solomail.json` holds the mailbox's UIDVALIDITY, which is the time of the mailbox's creation in seconds or the number after the newest UIDVALIDITY of the process, whichever is larger, the UID of the next message, and each message's UID, flags, internal date, and size. UIDs start at 1 and rise with each message. When solomail opens a mailbox, the state keeps the messages whose files the directory holds, and it gains each other file that a UID names, with the file's modification time as the internal date.
-
-A delivery writes the message to a file in the mailbox's directory whose name starts with `.temporary-` and syncs it, saves a state that holds the new message and the next UID, renames the file to its UID, and syncs the directory. The state changes through a synced rename as well, so each UID names one message for the mailbox's whole life. A process that stops in the middle of a delivery leaves that file behind, and the next process removes each such file when it opens the mailbox. A process that stops after it saved the state leaves a message without a file, which the next opening drops. An APPEND, a COPY, and a MOVE store their messages as a delivery does, and an expunge removes the files before it saves the state.
-
-Each process holds a mailbox's state in memory and writes the whole file once for each command that changes it, under the mailbox's lock, which deliveries and IMAP sessions share. On a mailbox of 5,000 messages on the development machine, `BenchmarkIMAPMailboxOf5000Messages` measured about 0.3 ms for SELECT, 3 ms for `FETCH 1:* FLAGS`, and 2 ms for a STORE that changes one flag and writes the file.
-
-The `queue` directory under the data directory holds each submitted message as two files with one random name. The file that ends in `.message` holds the message under its `Received` header and its DKIM signature, and the file that ends in `.envelope` holds JSON: the MAIL FROM address, the RCPT addresses that the message still waits to reach, the time of the submission, and a sentence about each recipient that failed. solomail syncs the message's file first and then gives the envelope's file its name through a synced rename, so a queued message is one whose envelope has its name.
-
 ## Builds and releases
 
 Each run of the GitHub workflow takes the newest version of every module before it tests or builds, and the workflow runs on each push to `main`. A request to GitHub's API also starts a run. Go's checksum database checks each module it downloads. go.mod's `toolchain` line pins the Go release, which the workflow sets as `GOTOOLCHAIN`. The same build on your machine takes three commands:
@@ -50,3 +40,4 @@ The DKIM tests verify [go-msgauth](https://github.com/emersion/go-msgauth)'s sig
 - [IMAP](docs/imap.md) covers the IMAP listener, its capabilities, its limits, and its commands.
 - [Relay](docs/relay.md) covers the attempts to hand a queued message to the relay and the notice of a failure.
 - [Running it](docs/running.md) shows the command with every flag that it requires, the password hash, and the flags that set limits.
+- [Storage](docs/storage.md) describes the files of the mailboxes and of the queue.
