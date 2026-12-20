@@ -61,6 +61,9 @@ func blocklisted(lookups context.Context, resolver resolver, blocklists []string
 	return listed
 }
 
+// listSeparator tells whether the character parts two items of a flag's list.
+func listSeparator(character rune) bool { return character == ',' || character == ' ' }
+
 // A backend gives each connection a session that delivers to the store's mailboxes. The recipients are
 // the addresses and domains that it accepts mail for, in lower case. The resolver answers the DNS
 // lookups of the checks, and the blocklists are the zones that may list a peer.
@@ -323,29 +326,75 @@ func main() {
 	dkimDomain := flag.String("dkim-domain", "", "domain that signs each submitted message with DKIM")
 	dkimSelector := flag.String("dkim-selector", "", "selector under which the domain publishes the DKIM key")
 	dkimKeyFile := flag.String("dkim-key", "", "file that holds the DKIM private key, RSA or Ed25519, as PKCS #8 in PEM")
-	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM")
+	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM, for a server without -desec-token")
 	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
+	desecTokenFile := flag.String("desec-token", "", "file that holds the secret of the server's deSEC token, with which the server obtains its certificate through ACME")
+	desecAPI := flag.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
+	acmeDirectory := flag.String("acme-directory", "https://acme-v02.api.letsencrypt.org/directory", "URL of the ACME server's directory")
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes of the largest message to accept")
 	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy")
+	mtaSTSTLSListen := flag.String("mta-sts-tls-listen", "", "address to serve the MTA-STS policy over HTTPS on, for a server with -desec-token")
+	mtaSTSDomains := flag.String("mta-sts-domains", "", "domains whose \"mta-sts\" names the certificate of -mta-sts-tls-listen holds, separated by commas")
 	mtaSTSPolicy := mtaSTSFlags(flag.CommandLine)
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
+	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if (*certificateFile == "") != (*keyFile == "") || (*desecTokenFile == "") == (*certificateFile == "") {
+		log.Fatal("solomail takes either -desec-token or both -certificate and -key.")
+	}
+	if (*mtaSTSTLSListen == "") != (*mtaSTSDomains == "") || *mtaSTSTLSListen != "" && *desecTokenFile == "" {
+		log.Fatal("solomail takes -mta-sts-tls-listen and -mta-sts-domains together, and only with -desec-token.")
 	}
 	opened, err := openStore(*data)
 	if err != nil {
 		log.Fatal(err)
 	}
 	receiving := &backend{hostname: *hostname, store: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver,
-		blocklists: strings.FieldsFunc(*blocklists, func(character rune) bool { return character == ',' || character == ' ' })}
-	certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
-	if err != nil {
-		log.Fatal(err)
+		blocklists: strings.FieldsFunc(*blocklists, listSeparator)}
+	encryption := &tls.Config{}
+	if *desecTokenFile == "" {
+		certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		encryption.Certificates = []tls.Certificate{certificate}
+	} else {
+		desecToken, err := os.ReadFile(*desecTokenFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		var mtaSTSNames []string
+		for _, domain := range strings.FieldsFunc(*mtaSTSDomains, listSeparator) {
+			mtaSTSNames = append(mtaSTSNames, "mta-sts."+strings.ToLower(domain))
+		}
+		obtained, err := openCertificates(filepath.Join(*data, certificatesName), *hostname, mtaSTSNames, desec{*desecAPI, strings.TrimSpace(string(desecToken)), httpsClient(nil)}, *acmeDirectory)
+		if err != nil {
+			log.Fatal(err)
+		}
+		encryption.GetCertificate = obtained.certificate
+		if *mtaSTSTLSListen != "" {
+			policy, err := mtaSTSPolicy(*hostname)
+			if err != nil {
+				log.Fatal(err)
+			}
+			// The ACME server validates each name of the policy on this listener, and a connection of
+			// its protocol ends with the handshake (RFC 8737 section 3).
+			policyServer := &http.Server{Addr: *mtaSTSTLSListen, Handler: mtaSTSHandler(policy), ReadTimeout: *timeout, WriteTimeout: *timeout,
+				TLSConfig:    &tls.Config{GetCertificate: obtained.certificate, NextProtos: []string{"http/1.1", tlsAlpnProtocol}},
+				TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){tlsAlpnProtocol: func(*http.Server, *tls.Conn, http.Handler) {}}}
+			go func() { log.Fatal(policyServer.ListenAndServeTLS("", "")) }()
+		}
+		go func() {
+			for {
+				time.Sleep(obtained.renewDue())
+			}
+		}()
 	}
 	for _, recipient := range strings.Split(*recipients, ",") {
 		receiving.recipients[strings.ToLower(strings.TrimSpace(recipient))] = true
@@ -388,7 +437,6 @@ func main() {
 	if _, err := submitting.signer.signatureField(nil, nil, time.Now()); err != nil {
 		log.Fatal(err)
 	}
-	encryption := &tls.Config{Certificates: []tls.Certificate{certificate}}
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)

@@ -51,7 +51,8 @@ curl --cacert certificate.pem --user me 'imaps://localhost:9930/INBOX;UID=1'
 - [Submission](docs/submission.md) covers the listener for the mail that the user sends and the DKIM signature of that mail.
 - [IMAP](docs/imap.md) covers the IMAP listener, its capabilities, its limits, and its commands.
 - [DNS records](docs/dns-records.md) covers `solomail dns`, which writes the server's DNS records to deSEC and creates the server's deSEC token.
-- [MTA-STS](docs/mta-sts.md) covers the policy that tells senders to require TLS, the listener that serves it, and the id of its DNS record.
+- [Certificates](docs/certificates.md) covers the two sources of the TLS certificate, the ACME client, the renewals, and the TLSA record.
+- [MTA-STS](docs/mta-sts.md) covers the policy that tells senders to require TLS, the listeners that serve it, and the id of its DNS record.
 - [Relay](docs/relay.md) covers the attempts to hand a queued message to the relay and the notice of a failure.
 - [Running it](docs/running.md) shows the command with every flag that it requires, the password hash, and the flags that set limits.
 - [Storage](docs/storage.md) describes the files of the mailboxes and of the queue.

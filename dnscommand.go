@@ -44,8 +44,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	// The server's token admits the subnets, and each mta-sts name takes the addresses of each family.
 	var subnets []string
 	addressRecords := map[string][]string{"A": nil, "AAAA": nil}
-	separated := func(character rune) bool { return character == ',' || character == ' ' }
-	for _, address := range strings.FieldsFunc(*addresses, separated) {
+	for _, address := range strings.FieldsFunc(*addresses, listSeparator) {
 		parsed, err := netip.ParseAddr(address)
 		if err != nil {
 			return err
@@ -91,7 +90,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 
 	// records gives the records of each RRset that the command writes, under the RRset's name and type.
 	records := map[[2]string][]string{{*hostname, "CAA"}: {`0 issue "` + *ca + `; validationmethods=dns-01"`}}
-	domainNames := strings.FieldsFunc(*domains, separated)
+	domainNames := strings.FieldsFunc(*domains, listSeparator)
 	for _, domain := range domainNames {
 		records[[2]string{domain, "MX"}] = []string{"10 " + *hostname + "."}
 		records[[2]string{domain, "TXT"}] = []string{txtRecord(*spf)}

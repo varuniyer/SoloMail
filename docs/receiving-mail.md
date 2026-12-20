@@ -1,6 +1,6 @@
 # Receiving mail
 
-- solomail speaks SMTP (RFC 5321) through its own server on the standard library's `net` and `crypto/tls`, and offers STARTTLS with the certificate it loads at its start. It also advertises PIPELINING, SIZE, 8BITMIME, and ENHANCEDSTATUSCODES.
+- solomail speaks SMTP (RFC 5321) through its own server on the standard library's `net` and `crypto/tls`, and offers STARTTLS with its certificate (see [Certificates](certificates.md)). It also advertises PIPELINING, SIZE, 8BITMIME, and ENHANCEDSTATUSCODES.
 - Only CRLF ends a line. A command line that holds a bare CR, a bare LF, or a NUL, or that is longer than 1000 bytes, gets a 500 reply and ends the connection. A message ends only with a line that holds one dot between two CRLFs, so a dot after a bare CR or LF is stored as a byte of the message.
 - A command that arrives in plain text together with STARTTLS gets a 503 reply and ends the connection. After the handshake the server reads commands from TLS alone.
 - It accepts mail only over TLS: a MAIL command before STARTTLS gets the reply `530 5.7.0 Must issue a STARTTLS command first`.
