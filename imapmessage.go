@@ -165,59 +165,104 @@ func nstring(fields []headerField, name string) string {
 	return "NIL"
 }
 
+// A listedAddress is one entry of an address field's list. A group adds an entry with groupStart
+// and its name as the mailbox before its members and an entry with groupEnd after them. name is
+// the display name as RFC 2047 decodes it, and route is the route of the obsolete form.
+type listedAddress struct {
+	name, route, mailbox, host string
+	groupStart, groupEnd       bool
+}
+
+// commentOrSpaceAtAt matches a comment without a comment inside it, and an "@" with white space
+// on one side, which is the match's one submatch that holds text.
+var commentOrSpaceAtAt = regexp.MustCompile(`\([^()]*\)|\s+(@)|(@)\s+`)
+
+// addressList returns the entries of an address field's value, and whether each part of the value
+// between its commas is an address that net/mail reads, a part of a group, or a comment alone.
+func addressList(value string) (entries []listedAddress, wellFormed bool) {
+	// A group is its name before a colon, its members, and a semicolon, outside of each
+	// imapString string, comment, and pair of brackets.
+	start, nesting, inString := 0, 0, false
+	value += ","
+	wellFormed = true
+	for position := 0; position < len(value); position++ {
+		switch character := value[position]; {
+		case character == '\\':
+			position++
+		case character == '"':
+			inString = !inString
+		case inString:
+		case strings.IndexByte("(<[", character) >= 0:
+			nesting++
+		case strings.IndexByte(")>]", character) >= 0:
+			nesting--
+		case nesting > 0:
+		case character == ':':
+			entries = append(entries, listedAddress{mailbox: strings.Trim(strings.TrimSpace(value[start:position]), `"`), groupStart: true})
+			start = position + 1
+		case character == ',' || character == ';':
+			// net/mail reads an address once the route of its obsolete form is gone, as in
+			// "<@a.example:user@b.example>" (RFC 5322 section 4.4).
+			single, route := value[start:position], ""
+			if found := regexp.MustCompile(`<(@[^:<>"]*):`).FindStringSubmatch(single); found != nil {
+				single, route = strings.Replace(single, found[0], "<", 1), found[1]
+			}
+			address, err := mail.ParseAddress(single)
+			// net/mail reads an address with a comment or white space beside its "@" once they are
+			// gone, as in "<user (comment)@ example.org>". The loop removes a comment inside a comment.
+			for bare := single; err != nil; {
+				shorter := commentOrSpaceAtAt.ReplaceAllString(bare, "$1$2")
+				if shorter == bare {
+					wellFormed = wellFormed && strings.TrimSpace(bare) == ""
+					break
+				}
+				bare = shorter
+				address, err = mail.ParseAddress(bare)
+			}
+			if err == nil {
+				at := strings.LastIndex(address.Address, "@")
+				entries = append(entries, listedAddress{name: address.Name, route: route, mailbox: address.Address[:max(at, 0)], host: address.Address[at+1:]})
+			}
+			if character == ';' {
+				entries = append(entries, listedAddress{groupEnd: true})
+			}
+			start = position + 1
+		}
+	}
+	// A string or a pair of brackets that stays open keeps the value's last part from the loop's parts.
+	return entries, wellFormed && start == len(value)
+}
+
 // imapEnvelope writes the ENVELOPE of a message with the header fields (RFC 3501 section 7.4.2). A
 // field that the header lacks, and an address field that holds no address list, is NIL.
 func imapEnvelope(fields []headerField) string {
-	// addresses writes the first field of the name whose addresses net/mail reads, and tells
-	// whether the fields hold one.
+	// addresses writes the first field of the name that holds an entry of an address list, and
+	// tells whether the fields hold one. A group's name and its end are entries without a host.
 	addresses := func(name string) (string, bool) {
 		for _, field := range fields {
-			if field.name != name {
+			entries, _ := addressList(field.value)
+			if field.name != name || len(entries) == 0 {
 				continue
 			}
-			// A group is its name before a colon, its members, and a semicolon, outside of each
-			// imapString string, comment, and pair of brackets. Its name and its end are entries without a host.
-			list, start, nesting, inString := "", 0, 0, false
-			value := field.value + ","
-			for position := 0; position < len(value); position++ {
-				switch character := value[position]; {
-				case character == '\\':
-					position++
-				case character == '"':
-					inString = !inString
-				case inString:
-				case strings.IndexByte("(<[", character) >= 0:
-					nesting++
-				case strings.IndexByte(")>]", character) >= 0:
-					nesting--
-				case nesting > 0:
-				case character == ':':
-					list += fmt.Sprintf("(NIL NIL %s NIL)", imapString(strings.Trim(strings.TrimSpace(value[start:position]), `"`)))
-					start = position + 1
-				case character == ',' || character == ';':
-					// net/mail reads an address once the route of its obsolete form is gone, as in
-					// "<@a.example:user@b.example>" (RFC 5322 section 4.4). A comment alone adds no entry.
-					single, route := value[start:position], "NIL"
-					if found := regexp.MustCompile(`<(@[^:<>"]*):`).FindStringSubmatch(single); found != nil {
-						single, route = strings.Replace(single, found[0], "<", 1), imapString(found[1])
-					}
-					if address, err := mail.ParseAddress(single); err == nil {
-						at := strings.LastIndex(address.Address, "@")
-						personal := "NIL"
-						if address.Name != "" {
-							personal = imapString(mime.QEncoding.Encode("utf-8", address.Name))
-						}
-						list += fmt.Sprintf("(%s %s %s %s)", personal, route, imapString(address.Address[:max(at, 0)]), imapString(address.Address[at+1:]))
-					}
-					if character == ';' {
-						list += "(NIL NIL NIL NIL)"
-					}
-					start = position + 1
+			list := ""
+			for _, entry := range entries {
+				personal, route := "NIL", "NIL"
+				if entry.name != "" {
+					personal = imapString(mime.QEncoding.Encode("utf-8", entry.name))
+				}
+				if entry.route != "" {
+					route = imapString(entry.route)
+				}
+				switch {
+				case entry.groupStart:
+					list += fmt.Sprintf("(NIL NIL %s NIL)", imapString(entry.mailbox))
+				case entry.groupEnd:
+					list += "(NIL NIL NIL NIL)"
+				default:
+					list += fmt.Sprintf("(%s %s %s %s)", personal, route, imapString(entry.mailbox), imapString(entry.host))
 				}
 			}
-			if list != "" {
-				return "(" + list + ")", true
-			}
+			return "(" + list + ")", true
 		}
 		return "NIL", false
 	}

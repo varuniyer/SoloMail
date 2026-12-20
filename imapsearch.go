@@ -99,13 +99,14 @@ func (key searchKey) matches(sequence, count, largestUID uint32, stored storedMe
 	day := func(moment time.Time) time.Time {
 		return time.Date(moment.Year(), moment.Month(), moment.Day(), 0, 0, 0, 0, time.UTC)
 	}
-	// headerHolds tells whether a field of the name holds the key's text, as written or decoded (RFC 2047).
+	// holdsText tells whether the field's value holds the key's text, as written or decoded (RFC 2047).
+	holdsText := func(field headerField) bool {
+		decoded, _ := new(mime.WordDecoder).DecodeHeader(field.value)
+		return strings.Contains(strings.ToLower(field.value), key.text) || strings.Contains(strings.ToLower(decoded), key.text)
+	}
 	headerHolds := func(name string) bool {
 		root, found := parsed()
-		return found && slices.ContainsFunc(root.fields, func(field headerField) bool {
-			decoded, _ := new(mime.WordDecoder).DecodeHeader(field.value)
-			return field.name == name && (strings.Contains(strings.ToLower(field.value), key.text) || strings.Contains(strings.ToLower(decoded), key.text))
-		})
+		return found && slices.ContainsFunc(root.fields, func(field headerField) bool { return field.name == name && holdsText(field) })
 	}
 	// sent returns the date of the Date field.
 	sent := func() (time.Time, bool) {
@@ -157,8 +158,27 @@ func (key searchKey) matches(sequence, count, largestUID uint32, stored storedMe
 	case "SENTSINCE":
 		date, found := sent()
 		return found && !date.Before(key.date)
-	case "BCC", "CC", "FROM", "SUBJECT", "TO":
-		return headerHolds(strings.ToLower(key.name))
+	case "BCC", "CC", "FROM", "TO":
+		root, found := parsed()
+		return found && slices.ContainsFunc(root.fields, func(field headerField) bool {
+			entries, wellFormed := addressList(field.value)
+			switch {
+			case field.name != strings.ToLower(key.name):
+				return false
+			case !wellFormed || len(entries) == 0:
+				return holdsText(field)
+			}
+			// The key's text matches a group's name, and an address as "name <mailbox@host>".
+			return slices.ContainsFunc(entries, func(entry listedAddress) bool {
+				normalized := entry.mailbox
+				if !entry.groupStart {
+					normalized = entry.name + " <" + entry.mailbox + "@" + entry.host + ">"
+				}
+				return !entry.groupEnd && strings.Contains(strings.ToLower(normalized), key.text)
+			})
+		})
+	case "SUBJECT":
+		return headerHolds("subject")
 	case "HEADER":
 		return headerHolds(key.header)
 	case "BODY":

@@ -32,14 +32,12 @@ run() {
 }
 cd "$work"
 
-# Each line below is a test group and a command that fails there, for one of three reasons.
-# solomail reports 0 RECENT and finds every message OLD, takes every mailbox as subscribed, and
-# matches SEARCH FROM against a field's text as the message holds it, with its comments.
+# Each line below is a test group and a command that fails there, for one of two reasons.
+# solomail reports 0 RECENT and finds every message OLD, and it takes every mailbox as subscribed.
 expected='copy: fetch 1:3 (flags internaldate)
 copy: fetch 4 (flags internaldate)
 copy: noop
 copy: noop
-search-addresses: search from user-from@domain.org
 search-flags: search new
 search-flags: search old
 search-flags: search recent

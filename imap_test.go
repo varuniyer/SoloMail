@@ -830,6 +830,35 @@ func TestIMAPCopyAndMoveAddMessagesToAnotherMailbox(t *testing.T) {
 	}
 }
 
+func TestIMAPSearchMatchesTheAddressesOfAnAddressField(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for _, header := range []string{
+		"From: =?utf-8?q?J=C3=BCrgen?= =?utf-8?q?_Gro=C3=9F?= <encoded@example.org>",
+		`From: "Last, First" <quoted@example.org>`,
+		"From: <commented (a comment (inside one))@ (another) example.org>\r\nTo: commented@example.org (Trailing Name)",
+		"From: Folded\r\n Name\r\n\t<folded@example.org>",
+		"From: sender@example.org\r\nTo: Friends: first@example.org, Second <second@example.org>;,\r\n Empty:;",
+		"From: one@example.org, Two <two@example.org>,\r\n three@example.org",
+		"From: one@example.org, <broken (at example.org>\r\nTo: <@>",
+	} {
+		lines.appendMessage("INBOX", "", header+"\r\n\r\nA line of text.\r\n")
+	}
+	lines.succeed("SELECT INBOX")
+	for _, search := range []struct{ keys, found string }{
+		// A key matches a decoded display name, and the field's own text only where the field is malformed.
+		{"FROM {7+}\r\njürgen", " 1"}, {"FROM {13+}\r\nJÜRGEN GROSS", ""}, {"FROM {13+}\r\nJÜRGEN GROß", " 1"}, {"FROM =?utf-8", ""}, {"FROM encoded@EXAMPLE.org", " 1"},
+		{`FROM "last, first"`, " 2"}, {`FROM "first <quoted@"`, " 2"}, {"FROM {5+}\r\n\"last", ""},
+		{"FROM commented@example.org", " 3"}, {"FROM comment", " 3"}, {`FROM "a comment"`, ""}, {"FROM another", ""}, {`TO "trailing name"`, " 3"}, {"TO commented@", " 3"},
+		{`FROM "folded name"`, " 4"}, {"FROM folded@example.org", " 4"},
+		{"TO friends", " 5"}, {"TO first@example.org", " 5"}, {`TO "second <second@example.org>"`, " 5"}, {"TO empty", " 5"}, {"TO friends:", ""}, {`TO ";"`, ""},
+		{"FROM one@", " 6 7"}, {"FROM two", " 6"}, {"FROM three@example.org", " 6"}, {`FROM "one@example.org, two"`, ""}, {`FROM "org, <broken"`, " 7"}, {`FROM "broken (at"`, " 7"}, {"TO <@>", " 7"},
+		{"FROM example.org", " 1 2 3 4 5 6 7"}, {`HEADER From "(a comment"`, " 3"}, {"NOT FROM @", ""},
+	} {
+		expect(t, lines.succeed("SEARCH "+search.keys), "* SEARCH"+search.found)
+	}
+}
+
 func TestIMAPSearchSelectsByEachKey(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
