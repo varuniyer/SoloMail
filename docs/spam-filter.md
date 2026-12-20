@@ -4,7 +4,7 @@
 - The filter scores a message as [SpamBayes](https://github.com/smontanaro/spambayes) does, with Gary Robinson's token probabilities and Fisher's method ([A Statistical Approach to the Spam Problem](https://www.linuxjournal.com/article/6467)). The counts are in the units of [Training](#training). Let `spamTotal` be the units of spam in the training and let `hamTotal` be the units of ham. Let `spam` be the units of the spam messages that hold a token and let `ham` be the units of the ham messages that hold it. Let `spamRatio` be `spam` / `spamTotal`, let `hamRatio` be `ham` / `hamTotal`, and let `messages` be (`spam` + `ham`) / 2. The token's probability is (`strength` · `assumedProbability` + `messages` · `spamRatio` / (`spamRatio` + `hamRatio`)) / (`strength` + `messages`). The `strength` of 0.45 and the `assumedProbability` of 0.5 are `unknown_word_strength` and `unknown_word_prob` of SpamBayes's Options.py.
 - Of the message's tokens that the training holds, the 150 count whose probability lies farthest from 0.5, each at least 0.1 from it, which are SpamBayes's `max_discriminators` and `minimum_prob_strength`. Where two tokens at one distance stand at the cut, the one below 0.5 counts. Let `degrees` be twice the number of the tokens that count. Let `chiSquareTail`(x, `degrees`) be the probability that a chi-square variable with `degrees` degrees of freedom is at least x, which is exp(−x/2) times the sum of (x/2)^i / i! for i below `degrees` / 2. Let `chiSquare` be −2 times the sum of the logarithms of the probabilities that count, and let `complementChiSquare` be −2 times the sum of the logarithms of one minus each. The score is (1 + `chiSquareTail`(`chiSquare`, `degrees`) − `chiSquareTail`(`complementChiSquare`, `degrees`)) / 2, and the standard library's `math` gives its exponentials and logarithms.
 - A score of 0.90 or more is the verdict `spam`, and its message goes to `Junk`. A score of 0.20 or less is `ham`, a score between the two is `unsure`, and both leave the message in the mailbox that DMARC chose. The two numbers are SpamBayes's `spam_cutoff` and `ham_cutoff`.
-- The verdict is `untrained`, with the message's mailbox left as it is, until the training holds 100 messages of spam and 100 of ham.
+- The verdict is `untrained`, with the message's mailbox left as it is, until the training holds 100 messages of spam and 100 of ham. The number is solomail's own, from the last table of [Measurements](#measurements).
 - Each delivery carries its verdict in a `Solomail-Spam-Filter` header under its `Authentication-Results` header, as in `spam score=0.9731`, `unsure score=0.5120`, `ham score=0.0004`, and `untrained`. The header's name begins with the server's name in place of `X-` (RFC 6648). The one header of that name is the server's own (see [Receiving mail](receiving-mail.md)).
 
 ## Tokens
@@ -33,3 +33,33 @@
 - The state holds 100,000 tokens at most. A training that passes the limit leaves 90,000: the tokens of the fewest messages go first, and among those the ones whose last training is the oldest. A token of two messages therefore outlasts each token of one message, such as the 1,000 tokens of one message of random words.
 - The state holds 50,000 trained messages at most, and a training that passes the limit leaves the 45,000 newest. A later command trains a message that left the state as a message without a training.
 - A missing file is an untrained filter. A file that solomail fails to read or that is outside of the format gets a new name, which ends in `.set-aside-` and the time, the log names the failure, and the filter starts untrained.
+
+## Measurements
+
+`client-tests/spam-corpus.sh` fetches two corpora into a temporary directory and runs `TestSpamCorpus` on each. The test trains through the files as the server does, under the limits above, and scores each tenth of a corpus with a filter that the other nine tenths trained. The corpora's messages hold the headers of their own deliveries alone, so the measurement covers every token except the authentication results. A run on the development machine gave these verdicts for the 6,046 messages of the [SpamAssassin public corpus](https://spamassassin.apache.org/old/publiccorpus/):
+
+| Set | Messages | `spam` | `unsure` | `ham` |
+| --- | --- | --- | --- | --- |
+| `easy_ham` | 2,500 | 0 | 4 | 2,496 |
+| `easy_ham_2` | 1,400 | 0 | 3 | 1,397 |
+| `hard_ham` | 250 | 11 | 28 | 211 |
+| `spam` | 500 | 483 | 12 | 5 |
+| `spam_2` | 1,396 | 1,340 | 50 | 6 |
+
+The same run gave these verdicts for the 5,172 messages of the first set of [Enron-Spam](https://www2.aueb.gr/users/ion/data/enron-spam/), whose messages are a subject and a body without a header:
+
+| Set | Messages | `spam` | `unsure` | `ham` |
+| --- | --- | --- | --- | --- |
+| `ham` | 3,672 | 66 | 210 | 3,396 |
+| `spam` | 1,500 | 1,430 | 69 | 1 |
+
+The test also trains five filters on the first messages of a shuffled SpamAssassin corpus, for each size below, and scores the other messages with the minimum of 100 set aside:
+
+| Messages of spam and of ham, each | Ham with the verdict `spam` | Spam with the verdict `spam` |
+| --- | --- | --- |
+| 10 | 5.0% | 65% |
+| 20 | 5.8% | 77% |
+| 50 | 4.6% | 88% |
+| 100 | 2.1% | 88% |
+| 200 | 1.0% | 92% |
+| 500 | 0.6% | 95% |

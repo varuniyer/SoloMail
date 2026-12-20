@@ -60,11 +60,12 @@ type spamFilterState struct {
 	Messages             map[string]trainedMessage
 }
 
-// A spamFilter scores each delivery and learns from the messages that a caller names. tokenLimit and
-// messageLimit are the numbers of tokens and of trained messages that the state holds. mutex
-// guards the state, and saving orders the writes of the file, which happen outside of mutex.
+// A spamFilter scores each delivery and learns from the messages that a caller names. minimum is the units of spam
+// and of ham that a score needs, and tokenLimit and messageLimit are the numbers of tokens and of trained messages that
+// the state holds. mutex guards the state, and saving orders the writes of the file, which happen outside of mutex.
 type spamFilter struct {
 	path, hostname           string
+	minimum                  uint64
 	tokenLimit, messageLimit int
 	mutex, saving            sync.Mutex
 	state                    spamFilterState
@@ -90,7 +91,7 @@ func readSpamFilterState(content []byte) (spamFilterState, error) {
 // openSpamFilter reads the state file, and a missing file is an untrained filter. It sets a file
 // that it fails to read aside under a name with the time, so the next save leaves that file's content alone.
 func openSpamFilter(path, hostname string) *spamFilter {
-	opened := &spamFilter{path: path, hostname: hostname, tokenLimit: 100_000, messageLimit: 50_000}
+	opened := &spamFilter{path: path, hostname: hostname, minimum: minimumTrained * messageUnits, tokenLimit: 100_000, messageLimit: 50_000}
 	content, err := os.ReadFile(path)
 	if err == nil {
 		opened.state, err = readSpamFilterState(content)
@@ -110,7 +111,7 @@ func openSpamFilter(path, hostname string) *spamFilter {
 func (f *spamFilter) score(tokens []string) (float64, bool) {
 	f.mutex.Lock()
 	defer f.mutex.Unlock()
-	if min(f.state.Spam, f.state.Ham) < minimumTrained*messageUnits {
+	if min(f.state.Spam, f.state.Ham) < f.minimum {
 		return 0, false
 	}
 	var probabilities []float64
