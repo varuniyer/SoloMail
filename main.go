@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"net/mail"
 	"os"
 	"path/filepath"
@@ -317,6 +318,9 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
+	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy")
+	mtaSTSMode := flag.String("mta-sts-mode", "enforce", "mode of the MTA-STS policy: enforce, testing, or none")
+	mtaSTSMaxAge := flag.Int("mta-sts-max-age", 604800, "number of seconds that a sender may cache the MTA-STS policy")
 	flag.Parse()
 	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" || *certificateFile == "" || *keyFile == "" {
 		flag.Usage()
@@ -395,6 +399,15 @@ func main() {
 		log.Fatal((&imapServer{account: &account, store: opened, messageBytes: *messageBytes, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
 			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
 	}()
+	if *mtaSTSListen != "" {
+		policy, err := mtaSTSPolicy(*mtaSTSMode, *hostname, *mtaSTSMaxAge)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			log.Fatal((&http.Server{Addr: *mtaSTSListen, Handler: mtaSTSHandler(policy), ReadTimeout: *timeout, WriteTimeout: *timeout}).ListenAndServe())
+		}()
+	}
 	go func() {
 		for {
 			var timer <-chan time.Time

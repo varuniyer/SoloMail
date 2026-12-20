@@ -11,3 +11,5 @@ The DKIM tests verify [go-msgauth](https://github.com/emersion/go-msgauth)'s sig
 The requests to deSEC's API go to the `fakeDesec` of desecfake_test.go. The tests of desec.go require the fake's answer to each write that a token's policies, age, and address decide, and they also give the client a 429 answer with and without `Retry-After`, an answer above one mebibyte, malformed JSON, a redirect, an API over plain HTTP, and an answer that never comes.
 
 terminal_linux_test.go opens a pseudo-terminal, types a line at `readSecret` from the person's side, and requires the terminal's echo to be off during the read and on again after the line and after the context's end. The test runs on Linux alone.
+
+The MTA-STS tests require the policy's exact text, a refusal of a mode and a `max_age` outside RFC 8461, and the policy from the HTTP handler at its one path under another host name.
