@@ -147,6 +147,25 @@ func inSet(set []numberRange, number, largest uint32) bool {
 	return false
 }
 
+// formatSet writes increasing numbers as a sequence set with a range for each run.
+func formatSet(numbers []uint32) string {
+	var set strings.Builder
+	for index := 0; index < len(numbers); index++ {
+		first := index
+		for index+1 < len(numbers) && numbers[index+1] == numbers[index]+1 {
+			index++
+		}
+		if set.Len() > 0 {
+			set.WriteByte(',')
+		}
+		set.WriteString(strconv.FormatUint(uint64(numbers[first]), 10))
+		if index > first {
+			set.WriteString(":" + strconv.FormatUint(uint64(numbers[index]), 10))
+		}
+	}
+	return set.String()
+}
+
 // imapString writes the text as an IMAP quoted string, or as a literal where the text holds a byte
 // that a quoted string of IMAP4rev1 leaves out.
 func imapString(text string) string {

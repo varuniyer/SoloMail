@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -39,7 +40,7 @@ const flagLimit = 100
 var commandsBeforeLogin = []string{"CAPABILITY", "NOOP", "LOGOUT", "ID", "LOGIN", "AUTHENTICATE"}
 
 // imapCapabilities lists what the server tells a client that it speaks.
-const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE UIDPLUS UNSELECT CHILDREN SPECIAL-USE ID ENABLE"
+const imapCapabilities = "IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE"
 
 // literalMarker matches the end of a line that announces a literal. The first group is the
 // literal's size, and the second holds the plus sign of a literal that skips the continuation
@@ -198,7 +199,7 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 	}
 	// report tells the client what has changed in the selected mailbox since the view's last
 	// state: the flags that changed, the messages that arrived, and, where expunges is true, the
-	// messages that are gone. A command that takes sequence numbers leaves expunges false (RFC 3501 section 7.4.1).
+	// messages that are gone.
 	report := func(expunges bool) {
 		selected.mutex.Lock()
 		defer selected.mutex.Unlock()
@@ -342,7 +343,7 @@ commands:
 		// answer ends the command. Before it, a client with a selected mailbox learns what has changed there.
 		answer := func(status, text string) {
 			if selected != nil {
-				report(byUID || !slices.Contains([]string{"FETCH", "STORE"}, verb))
+				report(byUID || !slices.Contains([]string{"FETCH", "STORE", "SEARCH"}, verb))
 			}
 			fmt.Fprintf(writer, "%s %s %s\r\n", tag, status, text)
 		}
@@ -379,7 +380,7 @@ commands:
 		case !authenticated && !slices.Contains(commandsBeforeLogin, verb):
 			answer("BAD", "Before the login this server takes "+strings.Join(commandsBeforeLogin, ", ")+".")
 			continue
-		case selected == nil && slices.Contains([]string{"CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "UID EXPUNGE", "FETCH", "UID FETCH", "STORE", "UID STORE"}, verb):
+		case selected == nil && slices.Contains([]string{"CHECK", "CLOSE", "UNSELECT", "EXPUNGE", "UID EXPUNGE", "SEARCH", "UID SEARCH", "FETCH", "UID FETCH", "STORE", "UID STORE", "COPY", "UID COPY", "MOVE", "UID MOVE"}, verb):
 			answer("BAD", "The command works on a selected mailbox.")
 			continue
 		}
@@ -811,6 +812,77 @@ commands:
 			default:
 				answer("OK", "The messages carry their new flags.")
 			}
+		case "COPY", "UID COPY", "MOVE", "UID MOVE":
+			names, shaped := texts(2)
+			if !shaped {
+				outsideGrammar()
+				break
+			}
+			set, isSet := parseSet(names[0])
+			named, inView := positions(set, byUID)
+			if !isSet || !inView {
+				outsideGrammar()
+				break
+			}
+			name, _ := storedName(names[1])
+			target, found := s.store.existing(name)
+			if !found {
+				answer("NO", "[TRYCREATE] The server holds no mailbox of that name.")
+				break
+			}
+			moving := strings.HasSuffix(verb, "MOVE")
+			if moving && readOnly {
+				answer("NO", "The mailbox is selected for reading.")
+				break
+			}
+			var paths []string
+			var copies []storedMessage
+			selected.mutex.Lock()
+			for _, position := range named {
+				if index, found := selected.find(view[position].uid); found {
+					stored := selected.state.Messages[index]
+					paths, copies = append(paths, selected.messagePath(stored.UID)), append(copies, stored)
+				}
+			}
+			selected.mutex.Unlock()
+			// A copy is a second name of the message's file, which no writer changes.
+			var temporaries []string
+			var added []storedMessage
+			var sourceUIDs, targetUIDs []uint32
+			target.mutex.Lock()
+			for index, source := range paths {
+				temporary := filepath.Join(target.directory, temporaryPrefix+rand.Text())
+				if os.Link(source, temporary) == nil {
+					temporaries, added = append(temporaries, temporary), append(added, storedMessage{Flags: copies[index].Flags, InternalDate: copies[index].InternalDate, Size: copies[index].Size})
+					sourceUIDs, targetUIDs = append(sourceUIDs, copies[index].UID), append(targetUIDs, target.state.NextUID+uint32(len(targetUIDs)))
+				}
+			}
+			var err error
+			if len(added) > 0 {
+				err = target.add(temporaries, added)
+			}
+			target.mutex.Unlock()
+			// A removal finds nothing where a rename has given the file its UID.
+			for _, temporary := range temporaries {
+				os.Remove(temporary)
+			}
+			copied := "The mailbox holds the copies."
+			if len(added) > 0 {
+				copied = fmt.Sprintf("[COPYUID %d %s %s] %s", target.state.UIDValidity, formatSet(sourceUIDs), formatSet(targetUIDs), copied)
+			}
+			if err == nil && moving {
+				if len(added) > 0 {
+					untagged("OK %s", copied)
+				}
+				copied = "The moved messages are gone from this mailbox."
+				err = remove(func(stored storedMessage) bool { return slices.Contains(sourceUIDs, stored.UID) })
+			}
+			if err != nil {
+				log.Print(err)
+				answer("NO", "The server failed to store the copies.")
+				break
+			}
+			answer("OK", copied)
 		case "FETCH", "UID FETCH":
 			if len(arguments) != 2 {
 				outsideGrammar()
@@ -953,6 +1025,84 @@ commands:
 				break
 			}
 			answer("OK", "These are the messages' data.")
+		case "SEARCH", "UID SEARCH":
+			if len(arguments) > 1 && strings.EqualFold(arguments[0].text, "CHARSET") {
+				if charset := strings.ToUpper(arguments[1].text); charset != "US-ASCII" && charset != "UTF-8" {
+					answer("NO", "[BADCHARSET (US-ASCII UTF-8)] The server searches text in US-ASCII and in UTF-8.")
+					break
+				}
+				arguments = arguments[2:]
+			}
+			key, _, valid := parseSearchKey([]argument{{list: arguments}}, 0)
+			if !valid {
+				outsideGrammar()
+				break
+			}
+			// A message that another session has removed keeps its place, so each sequence number holds, and matches nothing.
+			var searched []storedMessage
+			var inMailbox []bool
+			var paths []string
+			selected.mutex.Lock()
+			for _, viewed := range view {
+				index, found := selected.find(viewed.uid)
+				stored := storedMessage{UID: viewed.uid}
+				if found {
+					stored = selected.state.Messages[index]
+				}
+				searched, inMailbox, paths = append(searched, stored), append(inMailbox, found), append(paths, selected.messagePath(viewed.uid))
+			}
+			selected.mutex.Unlock()
+			matching := ""
+			for index, stored := range searched {
+				var root entity
+				found, parsed := false, false
+				matches := key.matches(uint32(index+1), uint32(len(searched)), searched[len(searched)-1].UID, stored, func() (entity, bool) {
+					if !parsed {
+						content, err := os.ReadFile(paths[index])
+						root, found, parsed = parseEntity(content, "text/plain", 0), err == nil, true
+					}
+					return root, found
+				})
+				if number := index + 1; matches && inMailbox[index] {
+					if byUID {
+						number = int(stored.UID)
+					}
+					matching += " " + strconv.Itoa(number)
+				}
+			}
+			untagged("SEARCH%s", matching)
+			answer("OK", "These are the messages that the keys select.")
+		case "IDLE":
+			if len(arguments) > 0 {
+				outsideGrammar()
+				break
+			}
+			fmt.Fprint(writer, "+ The server reports each change until DONE.\r\n")
+			// The client's DONE ends the wait, so the session reads the next line while it waits.
+			done := make(chan bool, 1)
+			socket.SetReadDeadline(time.Now().Add(s.idleTimeout))
+			go func() {
+				line, err := reader.ReadSlice('\n')
+				done <- err == nil && strings.EqualFold(string(line), "DONE\r\n")
+			}()
+			for idling := true; idling; {
+				if !flush() {
+					return
+				}
+				select {
+				case <-watcher:
+					if selected != nil {
+						report(true)
+					}
+				case isDone := <-done:
+					if !isDone {
+						untagged("BYE IDLE ends with the line DONE within the server's timeout.")
+						return
+					}
+					idling = false
+				}
+			}
+			answer("OK", "The server has stopped reporting.")
 		default:
 			answer("BAD", "This server takes the commands of IMAP4rev1 and of its capabilities.")
 		}

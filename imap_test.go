@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -180,7 +182,7 @@ func (l *imapLines) ended() {
 func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
-	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ NAMESPACE UIDPLUS UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
+	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
 	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("ID NIL"), `* ID ("name" "imaild")`)
 	expect(t, lines.succeed("NOOP"))
@@ -532,6 +534,7 @@ func TestIMAPSelectReportsTheMailbox(t *testing.T) {
 	expect(t, lines.command("EXAMINE INBOX"), selection("OK [READ-ONLY] The mailbox is selected for reading.")...)
 	lines.answered("STORE 1 +FLAGS (\\Deleted)", "NO")
 	lines.answered("EXPUNGE", "NO")
+	lines.answered("MOVE 1 Trash", "NO")
 	lines.succeed("CLOSE")
 	lines.answered("FETCH 1 FLAGS", "BAD")
 	lines.answered("CLOSE", "BAD")
@@ -669,6 +672,7 @@ func TestIMAPFetchAnswersForMalformedMail(t *testing.T) {
 			t.Errorf("message %d has the unbalanced structure %q", index+1, structure)
 		}
 	}
+	lines.succeed(`SEARCH OR (FROM a TO b SUBJECT c) (SENTSINCE 1-Jan-2020 BODY body TEXT deep HEADER Content-Type multipart)`)
 }
 
 func TestIMAPStoreChangesFlags(t *testing.T) {
@@ -781,4 +785,256 @@ func TestIMAPAppendStoresAMessage(t *testing.T) {
 	if received := inbox.state.Messages[0].InternalDate; received.Before(before) || received.After(time.Now()) {
 		t.Errorf("the message without a date has the internal date %v", received)
 	}
+}
+
+func TestIMAPCopyAndMoveAddMessagesToAnotherMailbox(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for index := range 5 {
+		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", "", `\Flagged`}[index], index+1, len(testMessage), testMessage))
+	}
+	archive, _ := serving.store.existing("Archive")
+	inbox, _ := serving.store.existing("INBOX")
+	trash, _ := serving.store.existing("Trash")
+	lines.succeed("SELECT INBOX")
+	lines.succeed(`STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.succeed("EXPUNGE")
+	expect(t, lines.command("COPY 1,3:4 Archive"), fmt.Sprintf("OK [COPYUID %d 1,4:5 1:3] The mailbox holds the copies.", archive.state.UIDValidity))
+	expect(t, lines.command("UID COPY 3 archive"), "NO [TRYCREATE] The server holds no mailbox of that name.")
+	expect(t, lines.command("UID COPY 3,9 Archive"), fmt.Sprintf("OK [COPYUID %d 3 4] The mailbox holds the copies.", archive.state.UIDValidity))
+	expect(t, lines.command("UID COPY 2,9 Archive"), "OK The mailbox holds the copies.")
+	expect(t, lines.command("COPY 1 INBOX"), "* 5 EXISTS", fmt.Sprintf("OK [COPYUID %d 1 6] The mailbox holds the copies.", inbox.state.UIDValidity))
+	expect(t, lines.command("MOVE 1:2 Trash"), fmt.Sprintf("* OK [COPYUID %d 1,3 1:2] The mailbox holds the copies.", trash.state.UIDValidity), "* 1 EXPUNGE", "* 1 EXPUNGE", "OK The moved messages are gone from this mailbox.")
+	expect(t, lines.command("UID MOVE 5:6,77 Trash"), fmt.Sprintf("* OK [COPYUID %d 5:6 3:4] The mailbox holds the copies.", trash.state.UIDValidity), "* 2 EXPUNGE", "* 2 EXPUNGE", "OK The moved messages are gone from this mailbox.")
+	expect(t, lines.command("UID MOVE 77 Trash"), "OK The moved messages are gone from this mailbox.")
+	for _, malformed := range []string{"COPY 9 Archive", "COPY 1", "COPY 1 (Archive)", "MOVE a Archive", "UID MOVE 1 Archive extra"} {
+		lines.answered(malformed, "BAD")
+	}
+	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{4}) {
+		t.Errorf("the INBOX holds the UIDs %v", uids)
+	}
+	lines.succeed("SELECT Archive")
+	expect(t, lines.succeed("FETCH 1:* (UID FLAGS INTERNALDATE RFC822.SIZE)"),
+		fmt.Sprintf(`* 1 FETCH (UID 1 FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)), fmt.Sprintf(`* 2 FETCH (UID 2 FLAGS () INTERNALDATE "04-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)),
+		fmt.Sprintf(`* 3 FETCH (UID 3 FLAGS (\Flagged) INTERNALDATE "05-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)), fmt.Sprintf(`* 4 FETCH (UID 4 FLAGS ($Label) INTERNALDATE "03-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)))
+	for _, uid := range storedUIDs(t, archive) {
+		if content, err := os.ReadFile(archive.messagePath(uid)); err != nil || string(content) != testMessage {
+			t.Errorf("the copy with UID %d holds %q, %v", uid, content, err)
+		}
+	}
+	// A new process finds each copy with its flags.
+	reopened, err := openMailbox(archive.directory, 1)
+	if err != nil || len(reopened.state.Messages) != 4 || !slices.Equal(reopened.state.Messages[3].Flags, []string{"$Label"}) {
+		t.Errorf("the state file of the copies holds %+v, %v", reopened.state.Messages, err)
+	}
+}
+
+func TestIMAPSearchSelectsByEachKey(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines := loggedIn(t, address, encryption)
+	for index, content := range []string{
+		testMessage,
+		"From: Other <other@example.net>\r\nTo: me@example.org\r\nCc: third@example.net\r\nBcc: hidden@example.net\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe?=\r\nDate: Thu, 05 Mar 2026 23:30:00 -0500\r\n\r\nA second text with more bytes than the first one holds.\r\n",
+		"From: someone@example.com\r\nSubject: no date\r\n\r\nthird\r\n",
+	} {
+		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 23:06:07 -0100\" {%d+}\r\n%s", []string{`\Seen \Answered`, `\Flagged $Label`, `\Deleted \Draft`}[index], index+10, len(content), content))
+	}
+	lines.succeed("SELECT INBOX")
+	for _, search := range []struct{ keys, found string }{
+		{"ALL", " 1 2 3"}, {"ANSWERED", " 1"}, {"UNANSWERED", " 2 3"}, {"DELETED", " 3"}, {"UNDELETED", " 1 2"}, {"DRAFT", " 3"}, {"UNDRAFT", " 1 2"}, {"FLAGGED", " 2"}, {"UNFLAGGED", " 1 3"},
+		{"SEEN", " 1"}, {"UNSEEN", " 2 3"}, {"NEW", ""}, {"OLD", " 1 2 3"}, {"RECENT", ""}, {"KEYWORD $label", " 2"}, {"UNKEYWORD $Label", " 1 3"}, {"KEYWORD other", ""},
+		{"FROM someone", " 1 3"}, {"FROM OTHER", " 2"}, {"TO me@example.org", " 1 2"}, {"CC third", " 2"}, {"BCC hidden", " 2"}, {"SUBJECT test", " 1"}, {`SUBJECT "no date"`, " 3"}, {"SUBJECT {4+}\r\ndate", " 3"},
+		{"SUBJECT {7+}\r\ngrüße", " 2"}, {"CHARSET UTF-8 SUBJECT {7+}\r\ngrüße", " 2"}, {"CHARSET us-ascii SUBJECT =?utf-8", " 2"}, {"BODY second", " 2"}, {"BODY subject", ""}, {"TEXT subject", " 1 2 3"}, {"TEXT third", " 2 3"},
+		{"HEADER Message-ID example", " 1"}, {`HEADER message-id ""`, " 1"}, {`HEADER X-Other ""`, ""}, {"LARGER 150", " 1 2"}, {"SMALLER 150", " 3"}, {fmt.Sprintf("LARGER %d", len(testMessage)), " 2"},
+		{"BEFORE 11-Mar-2026", " 1"}, {"ON 11-Mar-2026", " 2"}, {"SINCE 11-Mar-2026", " 2 3"}, {`SINCE "12-Mar-2026"`, " 3"}, {"SENTBEFORE 5-Mar-2026", " 1"}, {"SENTON 5-Mar-2026", " 2"}, {"SENTSINCE 4-Mar-2026", " 1 2"},
+		{"2:3", " 2 3"}, {"*", " 3"}, {"2:* UNSEEN", " 2 3"}, {"UID 1,3", " 1 3"}, {"UID 3:*", " 3"}, {"NOT SEEN", " 2 3"}, {"NOT NOT SEEN", " 1"}, {"OR SEEN FLAGGED", " 1 2"}, {"OR SEEN OR FLAGGED DRAFT", " 1 2 3"},
+		{"(SEEN ANSWERED)", " 1"}, {"NOT (SEEN ANSWERED) (OR DRAFT FLAGGED)", " 2 3"}, {"OR (FROM someone UNSEEN) (SUBJECT test)", " 1 3"}, {"SEEN FLAGGED", ""}, {"7:9", ""},
+	} {
+		expect(t, lines.succeed("SEARCH "+search.keys), "* SEARCH"+search.found)
+	}
+	expect(t, lines.succeed("UID SEARCH UNSEEN"), "* SEARCH 2 3")
+	lines.succeed(`STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.succeed("UID EXPUNGE 2")
+	expect(t, lines.succeed("SEARCH UID 3"), "* SEARCH 2")
+	expect(t, lines.succeed("UID SEARCH 2"), "* SEARCH 3")
+	expect(t, lines.command("SEARCH CHARSET KOI8-R ALL"), "NO [BADCHARSET (US-ASCII UTF-8)] The server searches text in US-ASCII and in UTF-8.")
+	for _, malformed := range []string{
+		"SEARCH", "SEARCH OTHER", "SEARCH FROM", "SEARCH OR SEEN", "SEARCH NOT", "SEARCH ()", "SEARCH (SEEN", "SEARCH LARGER a", "SEARCH LARGER -1", "SEARCH BEFORE 2026-03-11", "SEARCH BEFORE 32-Mar-2026",
+		"SEARCH UID a", "SEARCH KEYWORD", "SEARCH HEADER subject", `SEARCH "ALL"`, "SEARCH FROM (a)", "SEARCH 0", "SEARCH CHARSET", "SEARCH " + strings.Repeat("NOT ", listDepth) + "SEEN",
+		"SEARCH " + strings.Repeat("(", listDepth+1) + "SEEN" + strings.Repeat(")", listDepth+1),
+	} {
+		lines.answered(malformed, "BAD")
+	}
+}
+
+func TestIMAPSessionLearnsOfChangesFromOtherSessions(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	watching, changing := loggedIn(t, address, encryption), loggedIn(t, address, encryption)
+	for range 4 {
+		changing.appendMessage("INBOX", "", testMessage)
+	}
+	watching.succeed("SELECT INBOX")
+	changing.succeed("SELECT INBOX")
+	changing.succeed(`STORE 2,4 +FLAGS.SILENT (\Deleted)`)
+	changing.succeed("EXPUNGE")
+	changing.succeed(`STORE 1 +FLAGS.SILENT (\Flagged)`)
+	inbox, _ := serving.store.existing("INBOX")
+	if _, err := inbox.deliver(strings.NewReader(testMessage), nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// FETCH, STORE, and SEARCH by sequence number report flags and arrivals and keep each number's message.
+	expect(t, watching.succeed("FETCH 4 UID"), `* 1 FETCH (UID 1 FLAGS (\Flagged))`, "* 5 EXISTS")
+	expect(t, watching.succeed("FETCH 2:5 (UID FLAGS)"), "* 3 FETCH (UID 3 FLAGS ())", "* 5 FETCH (UID 5 FLAGS ())")
+	expect(t, watching.succeed("SEARCH ALL"), "* SEARCH 1 3 5")
+	expect(t, watching.succeed(`STORE 2:3 +FLAGS ($Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 3 FETCH (UID 3 FLAGS ($Label))")
+	expect(t, watching.succeed("FETCH 2 BODY[]"))
+	expect(t, watching.succeed("NOOP"), "* 2 EXPUNGE", "* 3 EXPUNGE")
+	expect(t, watching.succeed("FETCH 1:* UID"), "* 1 FETCH (UID 1)", "* 2 FETCH (UID 3)", "* 3 FETCH (UID 5)")
+	expect(t, changing.succeed("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 2 FETCH (UID 3 FLAGS ($Label))", "* 3 EXISTS")
+	// A command by UID reports the messages that are gone.
+	changing.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	changing.succeed("EXPUNGE")
+	expect(t, watching.succeed("UID FETCH 3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))", "* 1 EXPUNGE")
+	// A silent STORE of flags that another session has changed since the last report leaves the report to come.
+	changing.succeed(`STORE 1 +FLAGS.SILENT (\Answered)`)
+	expect(t, watching.succeed(`STORE 1 +FLAGS.SILENT (\Seen)`), `* 1 FETCH (UID 3 FLAGS ($Label \Answered \Seen))`)
+	// A session keeps the view of a mailbox that another one deletes, and learns that each message is gone.
+	watching.appendMessage("Trash", "", testMessage)
+	watching.succeed("SELECT Trash")
+	changing.succeed("DELETE Trash")
+	expect(t, watching.succeed("NOOP"), "* 1 EXPUNGE")
+	expect(t, watching.succeed("NOOP"))
+	// A mailbox keeps its sessions under a new name.
+	watching.succeed("SELECT Sent")
+	changing.succeed("RENAME Sent Posted")
+	changing.appendMessage("Posted", "", testMessage)
+	expect(t, watching.succeed("NOOP"), "* 1 EXISTS")
+	expect(t, watching.succeed("FETCH 1 (BODY.PEEK[TEXT])"), "* 1 FETCH (BODY[TEXT] {17}\r\nA line of text.\r\n)")
+}
+
+func TestIMAPIdleReportsChangesAsTheyHappen(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	idling, changing := loggedIn(t, address, encryption), loggedIn(t, address, encryption)
+	changing.appendMessage("INBOX", "", testMessage)
+	idling.succeed("SELECT INBOX")
+	changing.succeed("SELECT INBOX")
+	idle := func() {
+		t.Helper()
+		idling.send("i IDLE\r\n")
+		if response := idling.response(); !strings.HasPrefix(response, "+ ") {
+			t.Fatalf("IDLE got %q", response)
+		}
+	}
+	idle()
+	inbox, _ := serving.store.existing("INBOX")
+	if _, err := inbox.deliver(strings.NewReader(testMessage), nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, []string{idling.response()}, "* 2 EXISTS")
+	changing.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	expect(t, []string{idling.response()}, `* 1 FETCH (UID 1 FLAGS (\Deleted))`)
+	changing.succeed("EXPUNGE")
+	expect(t, []string{idling.response()}, "* 1 EXPUNGE")
+	changing.succeed("MOVE 1 Trash")
+	expect(t, []string{idling.response()}, "* 1 EXPUNGE")
+	idling.send("done\r\n")
+	expect(t, []string{idling.response()}, "i OK The server has stopped reporting.")
+	expect(t, idling.succeed("NOOP"))
+	idling.answered("IDLE now", "BAD")
+	// A client may idle without a mailbox, and any line but DONE ends the connection.
+	idling.succeed("CLOSE")
+	idle()
+	idling.send("DONE\r\n")
+	expect(t, []string{idling.response()}, "i OK The server has stopped reporting.")
+	idle()
+	idling.send("t NOOP\r\n")
+	idling.ended()
+	// An idling connection ends after the time that a logged-in client may stay silent.
+	idling = loggedIn(t, address, encryption)
+	idle()
+	began := time.Now()
+	idling.ended()
+	if waited := time.Since(began); waited < imapIdleTimeout {
+		t.Errorf("the idling connection ended after %v", waited)
+	}
+}
+
+// TestIMAPSessionsAndDeliveriesShareMailboxes runs sessions that change two mailboxes beside
+// deliveries, and then requires each state file to list the files of its directory.
+func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
+	serving, address, encryption := startIMAP(t)
+	inbox, _ := serving.store.existing("INBOX")
+	var group sync.WaitGroup
+	for worker := range 6 {
+		group.Go(func() {
+			lines := loggedIn(t, address, encryption)
+			lines.succeed("SELECT " + []string{"INBOX", "Trash"}[worker%2])
+			random := rand.New(rand.NewPCG(uint64(worker), 1))
+			for range 60 {
+				// A sequence number may be past the view by now, and the server then answers BAD.
+				switch random.IntN(9) {
+				case 0:
+					lines.appendMessage("INBOX", `\Seen`, testMessage)
+				case 1:
+					lines.command(fmt.Sprintf(`STORE %d +FLAGS (\Deleted)`, 1+random.IntN(4)))
+				case 2:
+					lines.succeed("EXPUNGE")
+				case 3:
+					lines.succeed("UID FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (Subject)])")
+				case 4:
+					lines.succeed(fmt.Sprintf("UID COPY %d Trash", 1+random.IntN(40)))
+				case 5:
+					lines.succeed(fmt.Sprintf("UID MOVE %d INBOX", 1+random.IntN(40)))
+				case 6:
+					lines.succeed("UID SEARCH TEXT line UNDELETED")
+				case 7:
+					lines.succeed(`UID STORE 1:* -FLAGS.SILENT (\Seen)`)
+				case 8:
+					if _, err := inbox.deliver(strings.NewReader(testMessage), nil, time.Now()); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			lines.succeed("LOGOUT")
+		})
+	}
+	group.Wait()
+	for _, name := range []string{"INBOX", "Trash"} {
+		opened, _ := serving.store.existing(name)
+		var listed []uint32
+		for _, stored := range opened.state.Messages {
+			listed = append(listed, stored.UID)
+		}
+		if uids := storedUIDs(t, opened); !slices.Equal(uids, listed) || !slices.IsSorted(listed) || len(listed) > 0 && listed[len(listed)-1] >= opened.state.NextUID {
+			t.Errorf("the state of %s lists the UIDs %v before the next UID %d, and the directory holds %v", name, listed, opened.state.NextUID, uids)
+		}
+		reopened, err := openMailbox(opened.directory, 1)
+		if err != nil || len(reopened.state.Messages) != len(listed) || reopened.state.NextUID != opened.state.NextUID {
+			t.Errorf("a new process finds %d messages before the next UID %d in %s, %v", len(reopened.state.Messages), reopened.state.NextUID, name, err)
+		}
+	}
+}
+
+// TestIMAPAnswersWhatImaptestFound holds the cases in which Dovecot's imaptest found a fault.
+func TestIMAPAnswersWhatImaptestFound(t *testing.T) {
+	_, address, encryption := startIMAP(t)
+	lines, other := loggedIn(t, address, encryption), loggedIn(t, address, encryption)
+	// A bracket without its closing one is a character of an atom.
+	lines.answered("SELECT !#$&'+,-.0123456789:;<=>?@^_`|[}", "NO")
+	expect(t, lines.succeed("LIST \"\" !#$&'+,-.0123456789:;<=>?@^_`|[}%*"))
+	// An ID command may hold 30 fields of 1,024 bytes each (RFC 2971 section 3.3).
+	lines.succeed("ID (" + strings.TrimSpace(strings.Repeat(`"name" "`+strings.Repeat("a", 1024)+`" `, 30)) + ")")
+	// A FLAGS response names each keyword before the first message data that holds it.
+	lines.appendMessage("INBOX", "", "To: first: a@example.org, B <b@example.org>;, c@example.org, \"second: one\": ;\r\nCc: empty:;, comment: (alone) ;\r\nFrom: <@route.example:d@example.org>\r\n\r\n")
+	lines.succeed("SELECT INBOX")
+	other.succeed("SELECT INBOX")
+	expect(t, lines.succeed("STORE 1 +FLAGS (NIL $Label)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	expect(t, lines.succeed("STORE 1 +FLAGS ($Other)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label $Other)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label $Other))")
+	expect(t, lines.succeed("STORE 1 -FLAGS ($Other)"), "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	expect(t, other.succeed("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	// A group of addresses is an entry with its name, its members, and an entry without a name (RFC 3501 section 7.4.2).
+	expect(t, lines.succeed("FETCH 1 ENVELOPE"), `* 1 FETCH (ENVELOPE (NIL NIL ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL NIL "first" NIL)(NIL NIL "a" "example.org")("B" NIL "b" "example.org")(NIL NIL NIL NIL)(NIL NIL "c" "example.org")(NIL NIL "second: one" NIL)(NIL NIL NIL NIL)) ((NIL NIL "empty" NIL)(NIL NIL NIL NIL)(NIL NIL "comment" NIL)(NIL NIL NIL NIL)) NIL NIL NIL))`)
+	// LOGOUT reports nothing of the mailbox after its BYE.
+	other.succeed(`STORE 1 +FLAGS.SILENT (\Seen)`)
+	expect(t, lines.command("LOGOUT"), "* BYE The server closes the connection.", "OK The session has ended.")
 }
