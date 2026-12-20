@@ -2,17 +2,6 @@
 
 solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. The binary holds solomail's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
-## Submission
-
-- solomail serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener.
-- It offers AUTH with the PLAIN mechanism (RFC 4954) for one account, whose name is `-user` and whose password has the hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
-- The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
-- It answers 550 to a message that holds a CR or an LF outside of a CRLF, because the relay would receive that byte.
-- The limits and the timeouts of the SMTP listener hold here as well. The blocklists, SPF, DKIM, and DMARC apply to the SMTP listener alone.
-- It puts a `Received` header before the message, which holds four things: the server's name, the protocol `ESMTPSA`, the TLS version and cipher suite, and the time.
-- It signs each message with DKIM, for the domain `-dkim-domain` under the selector `-dkim-selector`, with the RSA or Ed25519 key in the file that `-dkim-key` names, and with relaxed canonicalization of the header and the body. The signature covers the header fields that `signedHeaderNames` in dkim.go lists.
-- It answers 250 once the disk holds the signed message and its envelope in the queue.
-
 ## IMAP
 
 - solomail serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does.
@@ -106,3 +95,4 @@ The DKIM tests verify [go-msgauth](https://github.com/emersion/go-msgauth)'s sig
 ## Documentation
 
 - [Receiving mail](docs/receiving-mail.md) covers the SMTP listener, its limits, the blocklists, and the SPF, DKIM, and DMARC checks.
+- [Submission](docs/submission.md) covers the listener for the mail that the user sends and the DKIM signature of that mail.
