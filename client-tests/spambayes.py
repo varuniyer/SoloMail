@@ -1,6 +1,7 @@
 """Prints what SpamBayes, whose spambayes package the first argument's directory holds, computes
 for the inputs of TestSpamBayes. Standard input holds the inputs as JSON, and standard output gets
 SpamBayes's options and results as JSON."""
+
 import json
 import sys
 

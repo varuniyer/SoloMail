@@ -38,6 +38,12 @@ jobs:
       - run: podman run --rm --init --volume "$PWD:/solomail:ro" docker.io/library/debian:13-slim /solomail/client-tests/imaptest.sh /solomail/solomail
       - run: client-tests/pebble.sh ./solomail
       - run: client-tests/spambayes.sh
+      - name: Fail when the newest ruff's formatter would change a Python file of client-tests.
+        run: |
+          newest=$(ls "$RUNNER_TOOL_CACHE/Python" | sort --version-sort | tail -n 1)
+          "$RUNNER_TOOL_CACHE/Python/$newest/x64/bin/python3" -m venv "$RUNNER_TEMP/python-checks"
+          "$RUNNER_TEMP/python-checks/bin/pip" install ruff
+          "$RUNNER_TEMP/python-checks/bin/ruff" format --check client-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined
