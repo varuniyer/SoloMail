@@ -280,7 +280,7 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 
 	authenticated, ending := false, false
 	failedLogins, commands := 0, 0
-	untagged("OK [CAPABILITY %s] imaild is ready.", imapCapabilities)
+	untagged("OK [CAPABILITY %s] solomail is ready.", imapCapabilities)
 commands:
 	for !ending && flush() {
 		wait := s.timeout
@@ -391,7 +391,7 @@ commands:
 		case "NOOP", "CHECK", "SUBSCRIBE", "UNSUBSCRIBE":
 			answer("OK", "The server did nothing.")
 		case "ID":
-			untagged(`ID ("name" "imaild")`)
+			untagged(`ID ("name" "solomail")`)
 			answer("OK", "This is the server's name.")
 		case "ENABLE":
 			untagged("ENABLED")

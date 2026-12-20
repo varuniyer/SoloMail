@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// An account is the name of imaild's one user and the PBKDF2-HMAC-SHA-256 hash of that user's
+// An account is the name of solomail's one user and the PBKDF2-HMAC-SHA-256 hash of that user's
 // password: the key that the iterations derive from the password and the salt.
 type account struct {
 	user       string
@@ -48,7 +48,7 @@ func accountOf(user, passwordHash string) (account, error) {
 			return account{user: user, iterations: iterations, salt: salt, key: key}, nil
 		}
 	}
-	return account{}, errors.New("The password hash must be a line that \"imaild hash\" printed.")
+	return account{}, errors.New("The password hash must be a line that \"solomail hash\" printed.")
 }
 
 // authenticates tells whether the name and the password are the account's. It derives the
@@ -59,7 +59,7 @@ func (a account) authenticates(user, password string) bool {
 }
 
 // A submission gives each connection of the submission listener a session that signs and queues
-// the account's messages. The recipients are the addresses and domains that imaild accepts mail for.
+// the account's messages. The recipients are the addresses and domains that solomail accepts mail for.
 type submission struct {
 	recipients map[string]bool
 	signer     dkimSigner

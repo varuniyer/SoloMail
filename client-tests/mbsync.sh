@@ -1,9 +1,9 @@
 #!/bin/bash
-# Synchronizes two Maildir trees with the imaild binary that the first argument names, through
+# Synchronizes two Maildir trees with the solomail binary that the first argument names, through
 # isync's mbsync, and fails unless a message, a mailbox, a flag, and a deletion that one tree
 # gains each reach the server's data directory and the other tree.
 set -euo pipefail
-imaild=$(realpath "$1")
+solomail=$(realpath "$1")
 source "$(dirname "$0")/serve.sh"
 port=9931
 printf 'a-password-of-the-test' > "$work/me-password"
@@ -36,7 +36,7 @@ test -d "$work/second/Archive" -a -d "$work/first/Trash"
 # The second tree marks its INBOX's message as seen and flagged, which Maildir writes in the file's name.
 mv "${inbox[0]}" "$work/second/INBOX/cur/$(basename "${inbox[0]}" | cut -d : -f 1):2,FS"
 synchronize second
-grep -q '"Flags":\["\\\\Flagged","\\\\Seen"\]' "$work/data/INBOX/.imaild.json"
+grep -q '"Flags":\["\\\\Flagged","\\\\Seen"\]' "$work/data/INBOX/.solomail.json"
 synchronize first
 ls "$work/first/INBOX/cur" | grep -q ':2,FS$'
 

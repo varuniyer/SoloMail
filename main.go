@@ -1,6 +1,6 @@
-// The imaild command receives one person's mail over SMTP with STARTTLS and stores each message as
+// The solomail command receives one person's mail over SMTP with STARTTLS and stores each message as
 // a file in a mailbox directory under a data directory. It hands that person's own messages from a
-// submission listener to an SMTP relay. "imaild hash" prints the hash of a password on standard input.
+// submission listener to an SMTP relay. "solomail hash" prints the hash of a password on standard input.
 package main
 
 import (
@@ -303,7 +303,7 @@ func main() {
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	user := flag.String("user", "", "name of the one user")
-	passwordHashFile := flag.String("password-hash", "", "file that holds the hash of the user's password, as \"imaild hash\" prints it")
+	passwordHashFile := flag.String("password-hash", "", "file that holds the hash of the user's password, as \"solomail hash\" prints it")
 	relayAddress := flag.String("relay", "", "host name and port of the SMTP relay that takes every submitted message over TLS")
 	relayUser := flag.String("relay-user", "", "name that logs in to the relay")
 	relayPasswordFile := flag.String("relay-password", "", "file that holds the password of the relay's login")

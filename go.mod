@@ -1,4 +1,4 @@
-module imaild
+module solomail
 
 go 1.27
 

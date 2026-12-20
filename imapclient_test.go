@@ -32,7 +32,7 @@ var comparedMessages = []string{
 		"--outer--\r\nAn epilogue.\r\n",
 }
 
-// imapClients returns a go-imap client of a new imaild and one of go-imap's own server in memory,
+// imapClients returns a go-imap client of a new solomail and one of go-imap's own server in memory,
 // each logged in and with the compared messages in its selected INBOX.
 func imapClients(t *testing.T) [2]*imapclient.Client {
 	_, address, encryption := startIMAP(t)

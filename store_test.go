@@ -114,7 +114,7 @@ func TestOpeningRemovesUnfinishedDeliveries(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if !slices.Equal(names, []string{".imaild.json", "1"}) {
+	if !slices.Equal(names, []string{".solomail.json", "1"}) {
 		t.Errorf("the reopened mailbox holds %v", names)
 	}
 	if before, after := opened.state, reopened.state; after.UIDValidity != before.UIDValidity || after.NextUID != before.NextUID || len(after.Messages) != 1 || after.Messages[0].UID != uid {

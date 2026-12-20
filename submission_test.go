@@ -299,7 +299,7 @@ func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
 	}
 }
 
-func TestSubmissionTakesImaildsOwnSendersAlone(t *testing.T) {
+func TestSubmissionTakesSolomailsOwnSendersAlone(t *testing.T) {
 	served := startSubmission(t)
 	connection := connectSubmission(t, served)
 	for _, submitted := range []struct {

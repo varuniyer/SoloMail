@@ -1,11 +1,11 @@
 #!/bin/bash
-# Sends mail with swaks to the imaild binary that the first argument names and fails unless the
+# Sends mail with swaks to the solomail binary that the first argument names and fails unless the
 # INBOX holds exactly the message that swaks sent over verified STARTTLS to an accepted recipient,
-# and unless a second imaild, the first one's relay, takes the message that swaks submits with a login.
+# and unless a second solomail, the first one's relay, takes the message that swaks submits with a login.
 set -euo pipefail
-imaild=$(realpath "$1")
+solomail=$(realpath "$1")
 source "$(dirname "$0")/serve.sh"
-# The relay is an imaild whose own relay is a closed port, so each message that it takes stays in its queue.
+# The relay is an solomail whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-user-password"
 serve relay-user -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -imap-listen 127.0.0.1:9932 -data "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
     -relay localhost:1 -relay-user unused -relay-password "$work/relay-user-password" -dkim-domain example.net

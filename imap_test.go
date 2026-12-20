@@ -184,8 +184,8 @@ func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
 	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
-	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "imaild")`)
-	expect(t, lines.succeed("ID NIL"), `* ID ("name" "imaild")`)
+	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "solomail")`)
+	expect(t, lines.succeed("ID NIL"), `* ID ("name" "solomail")`)
 	expect(t, lines.succeed("NOOP"))
 	lines.answered("UNKNOWN", "BAD")
 	lines.answered("SELECT INBOX", "BAD")
@@ -446,7 +446,7 @@ func TestIMAPMailboxNamesStayInsideTheDataDirectory(t *testing.T) {
 	before := fileNames(t, serving.store.directory)
 	literal := func(name string) string { return fmt.Sprintf("{%d+}\r\n%s", len(name), name) }
 	for _, name := range []string{
-		"..", ".", "../outside", "a/b", `"a\\b"`, "/tmp/outside", ".hidden", ".imaild.json", "a..b", ".a", "queue", `"a*"`, `"a%"`, `""`, "INBOX", "inbox", "Trash",
+		"..", ".", "../outside", "a/b", `"a\\b"`, "/tmp/outside", ".hidden", ".solomail.json", "a..b", ".a", "queue", `"a*"`, `"a%"`, `""`, "INBOX", "inbox", "Trash",
 		literal("a\r\nb"), literal("a\x01b"), literal("a\x7fb"), literal("caf\xc3\xa9"), literal("a/../../b"), strings.Repeat("a", 256), "Trash.. ",
 	} {
 		lines.answered("CREATE "+name, "NO")

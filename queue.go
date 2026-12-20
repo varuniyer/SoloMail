@@ -212,7 +212,7 @@ func (q *queue) sendDue() (time.Duration, bool) {
 				case errors.As(err, &refusal) && refusal.code/100 == 5:
 					queued.Failed = append(queued.Failed, failedRecipient{recipient, "The relay refused the message for this recipient: " + err.Error()})
 				case age >= lifetime:
-					queued.Failed = append(queued.Failed, failedRecipient{recipient, "imaild offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()})
+					queued.Failed = append(queued.Failed, failedRecipient{recipient, "solomail offered the message to the relay for three days, and the last attempt ended with this error: " + err.Error()})
 				default:
 					log.Printf("The relay has yet to take the queued message %s: %v", name, err)
 					waiting = append(waiting, recipient)
@@ -263,7 +263,7 @@ func (q *queue) deliverNotice(name string, queued envelope) error {
 	_, afterHeader := splitHeader(content)
 	notice := fmt.Sprintf("Return-Path: <>\r\nFrom: Mail Delivery System <MAILER-DAEMON@%s>\r\nTo: <%s>\r\nSubject: A message that you sent failed to reach a recipient\r\n"+
 		"Date: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
-		"imaild has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",
+		"solomail has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",
 		q.hostname, queued.Sender, q.now().Format(time.RFC1123Z), name, q.hostname)
 	for _, failed := range queued.Failed {
 		notice += failed.Recipient + "\r\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(failed.Sentence) + "\r\n\r\n"

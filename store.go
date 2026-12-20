@@ -181,7 +181,7 @@ func openMailbox(directory string, uidValidity uint32) (*mailbox, error) {
 }
 
 func (m *mailbox) statePath() string {
-	return filepath.Join(m.directory, ".imaild.json")
+	return filepath.Join(m.directory, ".solomail.json")
 }
 
 // messagePath names the file that holds the message with the UID.

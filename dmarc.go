@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// A dmarcRecord holds what imaild reads from a DMARC Policy Record (RFC 9989 section 4.7): the
+// A dmarcRecord holds what solomail reads from a DMARC Policy Record (RFC 9989 section 4.7): the
 // policy for its own domain and the one for the domains below it, each "none", "quarantine", or
 // "reject", the alignment modes, and the psd tag, "y", "n", or "u". A record without a policy to apply is unusable.
 type dmarcRecord struct {

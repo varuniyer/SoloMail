@@ -1,9 +1,9 @@
 #!/bin/bash
-# Runs Dovecot's imaptest against the imaild binary that the first argument names, in a Debian
+# Runs Dovecot's imaptest against the solomail binary that the first argument names, in a Debian
 # container as root. It builds imaptest's newest release and the Dovecot of that release, runs the
 # scripted tests, which may fail only as the list below says, and then ten clients for 20 seconds.
 set -euo pipefail
-imaild=$(realpath "$1")
+solomail=$(realpath "$1")
 apt-get update --quiet > /dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet --no-install-recommends ca-certificates git build-essential automake autoconf libtool pkg-config gettext bison flex \
     libssl-dev zlib1g-dev python3 wget openssl > /dev/null
@@ -33,7 +33,7 @@ run() {
 cd "$work"
 
 # Each line below is a test group and a command that fails there, for one of three reasons.
-# imaild reports 0 RECENT and finds every message OLD, takes every mailbox as subscribed, and
+# solomail reports 0 RECENT and finds every message OLD, takes every mailbox as subscribed, and
 # matches SEARCH FROM against a field's text as the message holds it, with its comments.
 expected='copy: fetch 1:3 (flags internaldate)
 copy: fetch 4 (flags internaldate)

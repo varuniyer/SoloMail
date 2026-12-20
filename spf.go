@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// A resolver answers the DNS lookups of imaild's checks, as *net.Resolver does.
+// A resolver answers the DNS lookups of solomail's checks, as *net.Resolver does.
 type resolver interface {
 	LookupTXT(lookups context.Context, name string) ([]string, error)
 	LookupMX(lookups context.Context, name string) ([]*net.MX, error)

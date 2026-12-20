@@ -1,4 +1,4 @@
-# A client test sources this file after it sets $imaild to the binary's path. $work is the test's
+# A client test sources this file after it sets $solomail to the binary's path. $work is the test's
 # directory, which holds a certificate for localhost and 127.0.0.1 in certificate.pem, its key in
 # key.pem, and a DKIM key in dkim-key.pem.
 work=$(mktemp -d)
@@ -8,11 +8,11 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
     -keyout "$work/key.pem" -out "$work/certificate.pem" 2> /dev/null
 openssl genpkey -algorithm ed25519 -out "$work/dkim-key.pem"
 
-# serve starts an imaild for the user that its first argument names, whose password the file
+# serve starts an solomail for the user that its first argument names, whose password the file
 # $work/<user>-password holds, with the flags that follow.
 serve() {
-    "$imaild" hash < "$work/$1-password" > "$work/$1-password-hash"
-    "$imaild" -user "$1" -password-hash "$work/$1-password-hash" -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" "${@:2}" &
+    "$solomail" hash < "$work/$1-password" > "$work/$1-password-hash"
+    "$solomail" -user "$1" -password-hash "$work/$1-password-hash" -dkim-selector selector -dkim-key "$work/dkim-key.pem" -certificate "$work/certificate.pem" -key "$work/key.pem" "${@:2}" &
     servers+=($!)
 }
 

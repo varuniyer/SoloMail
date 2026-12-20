@@ -30,8 +30,8 @@ func rsaSigningKey(t *testing.T, bits int) (crypto.Signer, string) {
 	return key, "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(encoded)
 }
 
-// verifiedByImaild returns the results of verifyDKIM for the message's signatures with the resolver's TXT records.
-func verifiedByImaild(resolver fakeResolver, message string) []dkimVerification {
+// verifiedBySolomail returns the results of verifyDKIM for the message's signatures with the resolver's TXT records.
+func verifiedBySolomail(resolver fakeResolver, message string) []dkimVerification {
 	fields, afterHeader := splitHeader([]byte(message))
 	return verifyDKIM(func(name string) ([]string, error) { return resolver.LookupTXT(context.Background(), name) }, fields, afterHeader, time.Now())
 }
@@ -126,7 +126,7 @@ func TestDKIMSignatureTags(t *testing.T) {
 		{edKey, ed + "twice", "permerror"},
 		{rsaKey, "v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s=broken", "permerror"},
 	} {
-		verifications := verifiedByImaild(resolver, signedWithTags(t, checked.key, checked.tags))
+		verifications := verifiedBySolomail(resolver, signedWithTags(t, checked.key, checked.tags))
 		if len(verifications) != 1 || verifications[0].result != checked.result {
 			t.Errorf("the tags %q got %+v in place of %s", checked.tags, verifications, checked.result)
 		}
@@ -140,7 +140,7 @@ func TestDKIMVerifiesTheFirstTenSignatures(t *testing.T) {
 	for range 11 {
 		message = "DKIM-Signature: v=1\r\n" + message
 	}
-	verifications := verifiedByImaild(resolver, message)
+	verifications := verifiedBySolomail(resolver, message)
 	if len(verifications) != 10 || verifications[9].result != "permerror" {
 		t.Errorf("the message got %+v", verifications)
 	}
@@ -182,7 +182,7 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for signer, signedMessage := range map[string]string{"go-msgauth": signedByGoMsgauth.String(), "imaild": signatureField + message} {
+		for signer, signedMessage := range map[string]string{"go-msgauth": signedByGoMsgauth.String(), "solomail": signatureField + message} {
 			header, body, _ := strings.Cut(signedMessage, "\r\n\r\n")
 			change := pick(random, "none", "none", "body text", "body spaces", "body blank lines", "header spaces", "header name", "header value", "field above", "field below", "signature spaces", "signature domain")
 			switch change {
@@ -209,14 +209,14 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 			}
 			changed := header + "\r\n\r\n" + body
 			byGoMsgauth, err := dkim.VerifyWithOptions(strings.NewReader(changed), &dkim.VerifyOptions{LookupTXT: lookupTXT})
-			byImaild := verifiedByImaild(resolver, changed)
-			if err != nil || len(byGoMsgauth) != 1 || len(byImaild) != 1 {
-				t.Fatalf("the message %q got %d and %d verifications, %v", changed, len(byGoMsgauth), len(byImaild), err)
+			bySolomail := verifiedBySolomail(resolver, changed)
+			if err != nil || len(byGoMsgauth) != 1 || len(bySolomail) != 1 {
+				t.Fatalf("the message %q got %d and %d verifications, %v", changed, len(byGoMsgauth), len(bySolomail), err)
 			}
-			if passes := byImaild[0].result == "pass"; passes != (byGoMsgauth[0].Err == nil) || change == "none" && !passes {
-				t.Errorf("verifyDKIM returned %s and go-msgauth %v after the change %q for %q", byImaild[0].result, byGoMsgauth[0].Err, change, changed)
+			if passes := bySolomail[0].result == "pass"; passes != (byGoMsgauth[0].Err == nil) || change == "none" && !passes {
+				t.Errorf("verifyDKIM returned %s and go-msgauth %v after the change %q for %q", bySolomail[0].result, byGoMsgauth[0].Err, change, changed)
 			}
-			results[signer+" "+change+" "+byImaild[0].result]++
+			results[signer+" "+change+" "+bySolomail[0].result]++
 		}
 	}
 	t.Logf("the generated messages had the results %v", results)

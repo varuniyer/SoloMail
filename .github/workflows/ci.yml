@@ -27,20 +27,20 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
-      - name: Require every package of the binary other than imaild to come from the standard library.
+      - name: Require every package of the binary other than solomail to come from the standard library.
         run: |
           packages=$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' .)
-          test "$packages" = imaild
+          test "$packages" = solomail
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - run: sudo apt-get install --yes --no-install-recommends swaks libnet-ssleay-perl isync
-      - run: go build -o imaild . && client-tests/swaks.sh ./imaild && client-tests/mbsync.sh ./imaild
-      - run: podman run --rm --init --volume "$PWD:/imaild:ro" docker.io/library/debian:13-slim /imaild/client-tests/imaptest.sh /imaild/imaild
+      - run: go build -o solomail . && client-tests/swaks.sh ./solomail && client-tests/mbsync.sh ./solomail
+      - run: podman run --rm --init --volume "$PWD:/solomail:ro" docker.io/library/debian:13-slim /solomail/client-tests/imaptest.sh /solomail/solomail
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: varuniyer/confined
           path: confined
           persist-credentials: false
-      - name: Compare the system calls that imaild reaches with the lists in system-calls/.
+      - name: Compare the system calls that solomail reaches with the lists in system-calls/.
         run: |
           go build -C confined/generator -o "$RUNNER_TEMP" ./go-operations
           for architecture in arm64 amd64; do
@@ -62,7 +62,7 @@ jobs:
       - *take-newest-modules
       - run: |
           for architecture in arm64 amd64; do
-            GOOS=linux GOARCH=$architecture go build -o dist/imaild-linux-$architecture .
+            GOOS=linux GOARCH=$architecture go build -o dist/solomail-linux-$architecture .
           done
           cp go.mod go.sum dist/
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

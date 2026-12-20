@@ -11,7 +11,7 @@ import (
 )
 
 // readByGoMsgauth returns go-msgauth's reading of the header's value: the identifier, and for
-// each result of a method that imaild reports its method, its result, and the quoted value of its
+// each result of a method that solomail reports its method, its result, and the quoted value of its
 // HELO name, its signing domain, or its From domain.
 func readByGoMsgauth(value string) (string, []string, bool) {
 	identifier, parsed, err := authres.Parse(value)
