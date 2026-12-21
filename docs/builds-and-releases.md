@@ -1,6 +1,6 @@
 # Builds and releases
 
-Each run of the GitHub workflow takes the newest version of every module before it tests or builds, and the workflow runs on each push to `main`. A request to GitHub's API also starts a run. Go's checksum database checks each module it downloads. Each run takes the newest stable Go release, whose name it reads from go.dev and sets as `GOTOOLCHAIN`, so a run fails when solomail's code or its system call lists fail under a new release. go.mod's `go` line, the one Go version that go.mod holds, is the oldest release whose go command builds solomail. The same build on your machine takes three commands:
+Each run of the GitHub workflow takes the newest version of every module before it tests or builds, and the workflow runs on each push to `main` and on each pushed tag that starts with `v`, which also makes the release. A request to GitHub's API also starts a run. Go's checksum database checks each module it downloads. Each run takes the newest stable Go release, whose name it reads from go.dev and sets as `GOTOOLCHAIN`, so a run fails when solomail's code or its system call lists fail under a new release. go.mod's `go` line, the one Go version that go.mod holds, is the oldest release whose go command builds solomail. The same build on your machine takes three commands:
 
 ```
 go get -u -t ./...
