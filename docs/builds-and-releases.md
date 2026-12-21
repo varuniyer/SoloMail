@@ -10,7 +10,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false
 
 A release holds a static binary for Linux on arm64 and on amd64, the go.mod and go.sum that its build resolved, and a build provenance attestation for all four files. The run writes the Go release that built the binaries into that go.mod's `toolchain` line. A checkout of the release's tag with those two files in place of its own builds the same binaries under the build command above, with `GOOS=linux`, `GOARCH` set to the architecture, and `GOTOOLCHAIN` set to that release.
 
-`system-calls/arm64` and `system-calls/amd64` list the system calls that solomail's code reaches on each architecture under any arguments, as the `go-operations` command of [confined](https://github.com/varuniyer/confined) prints them.
+`system-calls/arm64` and `system-calls/amd64` list the system calls that solomail's code reaches on each architecture under any arguments, except `ioctl`, which the lists give by request, as the `go-operations` command of [confined](https://github.com/varuniyer/confined) prints them.
 
 `system-calls/server-arm64` and `system-calls/server-amd64` list the system calls of the runs that serve mail. Those runs skip `readSecret` and `dnsCommand`, which `solomail hash` and `solomail dns` alone call, so `go-operations` skips the calls of both functions under `-never-called` (see confined's [generator](https://github.com/varuniyer/confined/blob/main/docs/generator.md)). A server list covers such a run from its first instruction, so it is the list from which a deployment under confined derives the server's `allowed_syscalls` entry, which the init applies before it starts solomail. The server lists leave out `ioctl`, whose two requests in the other lists are the terminal requests of `readSecret`.
 
