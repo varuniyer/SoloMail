@@ -43,7 +43,7 @@
 | `easy_ham` | 2,500 | 0 | 4 | 2,496 |
 | `easy_ham_2` | 1,400 | 0 | 3 | 1,397 |
 | `hard_ham` | 250 | 11 | 28 | 211 |
-| `spam` | 500 | 483 | 12 | 5 |
+| `spam` | 500 | 482 | 13 | 5 |
 | `spam_2` | 1,396 | 1,340 | 50 | 6 |
 
 The same run gave these verdicts for the 5,172 messages of the first set of [Enron-Spam](https://www2.aueb.gr/users/ion/data/enron-spam/), whose messages are a subject and a body without a header:
