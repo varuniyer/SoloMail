@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -250,4 +251,27 @@ func BenchmarkSpamFilterAtItsLimits(b *testing.B) {
 		}
 		b.ReportMetric(float64(information.Size()), "state-bytes")
 	})
+}
+
+// The paths are the digits 0 to 7 in a directory, so their order as text is their order as numbers.
+func TestSpamFilterNumbersTheTrainingsOfOneCallInTheOrderOfTheirPaths(t *testing.T) {
+	filter := openSpamFilter(filepath.Join(t.TempDir(), spamFilterName), serverName)
+	var contents []string
+	for index := range 8 {
+		contents = append(contents, fmt.Sprintf("Subject: message %d\r\n\r\nword%d\r\n", index, index))
+	}
+	paths := writeMessages(t, contents...)
+	trained := map[string]string{}
+	for _, path := range paths {
+		trained[path] = "spam"
+	}
+	filter.train(trained)
+	filter.mutex.Lock()
+	defer filter.mutex.Unlock()
+	for index, content := range contents {
+		key := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+		if got, want := filter.state.Messages[key].Training, uint64(index+1); got != want {
+			t.Errorf("message %d has training %d, want %d", index, got, want)
+		}
+	}
 }

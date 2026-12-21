@@ -164,7 +164,10 @@ func (f *spamFilter) train(trainedAs map[string]string) {
 		return
 	}
 	changed := false
-	for path, as := range trainedAs {
+	// A training numbers each message in the order of its path, so that the eviction's tie between tokens
+	// of equal counts falls the same way in every run.
+	for _, path := range slices.Sorted(maps.Keys(trainedAs)) {
+		as := trainedAs[path]
 		// A message that another session has removed stays as it is trained.
 		file, err := os.Open(path)
 		if err != nil {
