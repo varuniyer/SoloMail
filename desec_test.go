@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -231,5 +232,15 @@ func TestDesecRefusesHostileAnswers(t *testing.T) {
 	slow.client.Timeout = 200 * time.Millisecond
 	if _, err := slow.zones(ctx); err == nil || !strings.Contains(err.Error(), "Timeout") {
 		t.Errorf("an answer that never comes: %v", err)
+	}
+}
+
+func TestDesecRRsetWithNoRecordsEncodesAnEmptyArray(t *testing.T) {
+	encoded, err := json.Marshal(desecRRset{Subname: "www", Type: "A", TTL: 3600})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"subname":"www","type":"A","ttl":3600,"records":[]}`; string(encoded) != want {
+		t.Fatalf("encoded %s, want %s", encoded, want)
 	}
 }

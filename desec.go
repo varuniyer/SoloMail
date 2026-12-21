@@ -50,6 +50,16 @@ type desecRRset struct {
 	Records []string `json:"records"`
 }
 
+// MarshalJSON writes an empty array for no Records, because deSEC deletes an RRset only for
+// "records": [] (its RRset documentation), and a nil slice would encode as null.
+func (r desecRRset) MarshalJSON() ([]byte, error) {
+	type plain desecRRset
+	if r.Records == nil {
+		r.Records = []string{}
+	}
+	return json.Marshal(plain(r))
+}
+
 // A desecToken is deSEC's JSON for a token. Secret holds the secret in the answer that creates the
 // token, and MaxAge is null for a token that stays valid at every age.
 type desecToken struct {
