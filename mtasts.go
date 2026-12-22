@@ -26,8 +26,8 @@ func mtaSTSFlags(flags *flag.FlagSet) func(hostname string) (string, error) {
 // mtaSTSID returns the id of the policy's TXT record. A sender fetches the policy again when the
 // id changes (RFC 8461 section 3.1).
 func mtaSTSID(policy string) string {
-	sum := sha256.Sum256([]byte(policy))
-	return hex.EncodeToString(sum[:16])
+	policyDigest := sha256.Sum256([]byte(policy))
+	return hex.EncodeToString(policyDigest[:16])
 }
 
 // mtaSTSHandler serves the policy at the path that RFC 8461 section 3.3 gives, under each host name.

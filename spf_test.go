@@ -134,8 +134,8 @@ func TestSPFSuiteOfRFC7208(t *testing.T) {
 	}
 }
 
-// pick returns one of the choices, each with the same probability.
-func pick[choice any](randomSource *rand.Rand, choices ...choice) choice {
+// randomChoice returns one of the choices, each with the same probability.
+func randomChoice[choice any](randomSource *rand.Rand, choices ...choice) choice {
 	return choices[randomSource.IntN(len(choices))]
 }
 
@@ -152,13 +152,13 @@ func TestSPFAgreesWithAnotherImplementationOnGeneratedRecords(t *testing.T) {
 			domain := "d" + strconv.Itoa(index) + ".example"
 			record := "v=spf1"
 			for range randomSource.IntN(5) {
-				record += " " + pick(randomSource, "", "", "+", "-", "~", "?") + pick(randomSource,
+				record += " " + randomChoice(randomSource, "", "", "+", "-", "~", "?") + randomChoice(randomSource,
 					"all", "a", "mx", "a:"+name(), "mx:"+name(), "a/"+strconv.Itoa(24+randomSource.IntN(9)), "a:"+name()+"//"+strconv.Itoa(120+randomSource.IntN(9)),
-					"ip4:"+ipv4Address()+pick(randomSource, "", "/30", "/31"), "ip6:"+ipv6Address()+pick(randomSource, "", "/126", "/127"), "include:"+name(), "exists:"+name(), "exists:%{ir}.%{v}.%{l}.%{o}."+name())
+					"ip4:"+ipv4Address()+randomChoice(randomSource, "", "/30", "/31"), "ip6:"+ipv6Address()+randomChoice(randomSource, "", "/126", "/127"), "include:"+name(), "exists:"+name(), "exists:%{ir}.%{v}.%{l}.%{o}."+name())
 			}
-			record += pick(randomSource, "", "", " redirect="+name(), " unknown=%{d}")
+			record += randomChoice(randomSource, "", "", " redirect="+name(), " unknown=%{d}")
 			for range randomSource.IntN(3) {
-				zone[domain] = append(zone[domain], pick(randomSource, zoneRecord{Type: "A", Text: ipv4Address()}, zoneRecord{Type: "AAAA", Text: ipv6Address()}))
+				zone[domain] = append(zone[domain], randomChoice(randomSource, zoneRecord{Type: "A", Text: ipv4Address()}, zoneRecord{Type: "AAAA", Text: ipv6Address()}))
 			}
 			if randomSource.IntN(3) == 0 {
 				zone[domain] = append(zone[domain], zoneRecord{Type: "MX", Text: name()})
@@ -170,7 +170,7 @@ func TestSPFAgreesWithAnotherImplementationOnGeneratedRecords(t *testing.T) {
 				zone[domain] = []zoneRecord{{Type: "TIMEOUT"}}
 			}
 		}
-		peer := net.ParseIP(pick(randomSource, ipv4Address(), "::ffff:"+ipv4Address(), ipv6Address()))
+		peer := net.ParseIP(randomChoice(randomSource, ipv4Address(), "::ffff:"+ipv4Address(), ipv6Address()))
 		sender := "someone@d0.example"
 		result := checkSender(zone, peer, "d1.example", sender)
 		results[result]++
