@@ -149,7 +149,7 @@ func TestPebble(t *testing.T) {
 	issuers.AppendCertsFromPEM(issuer)
 
 	// solomail trusts the listeners of the fake deSEC and of Pebble through SSL_CERT_FILE.
-	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.api, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
+	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.apiURL, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPebble(t *testing.T) {
 			"-user", "me", "-password-hash", filepath.Join(files, "password-hash"), "-relay", "localhost:1", "-relay-user", "unused", "-relay-password", write("relay-password", []byte("unused")),
 			"-dkim-domain", "example.org", "-dkim-selector", "selector", "-dkim-key", filepath.Join(files, "dkim-key.pem"),
 			"-listen", "127.0.0.1:2525", "-submission-listen", "127.0.0.1:4650", "-imap-listen", "127.0.0.1:9930", "-mta-sts-tls-listen", "127.0.0.1:5001", "-mta-sts-domains", "example.org,example.net",
-			"-desec-token", write("desec-token", []byte(serverToken.Secret+"\n")), "-desec-api", managementClient.api, "-acme-directory", "https://127.0.0.1:14000/dir")
+			"-desec-token", write("desec-token", []byte(serverToken.Secret+"\n")), "-desec-api", managementClient.apiURL, "-acme-directory", "https://127.0.0.1:14000/dir")
 	}
 
 	// verified returns the certificate of the handshake's state, which Pebble must have issued

@@ -93,7 +93,7 @@ func TestDesecTokenWritesOnlyWhatItsPoliciesAllow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restricted := desec{managementClient.api, created.Secret, managementClient.client}
+	restricted := desec{managementClient.apiURL, created.Secret, managementClient.client}
 	allowed := desecRRset{"_acme-challenge.mail", "TXT", recordTTL, []string{`"a value"`}}
 	if err := restricted.write(ctx, "example.org", []desecRRset{allowed}); err != nil {
 		t.Fatal(err)
@@ -159,12 +159,12 @@ func TestDesecRefusesAnExpiredTokenAndAnotherAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (desec{managementClient.api, aging.Secret, managementClient.client}).zones(ctx); err != nil {
+	if _, err := (desec{managementClient.apiURL, aging.Secret, managementClient.client}).zones(ctx); err != nil {
 		t.Errorf("a token within its max_age: %v", err)
 	}
 	now = now.Add(4 * time.Hour)
 	for _, token := range []desecToken{aging, elsewhere} {
-		if _, err := (desec{managementClient.api, token.Secret, managementClient.client}).zones(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+		if _, err := (desec{managementClient.apiURL, token.Secret, managementClient.client}).zones(ctx); err == nil || !strings.Contains(err.Error(), "401") {
 			t.Errorf("%s: %v", token.Name, err)
 		}
 	}

@@ -32,10 +32,10 @@ func mtaSTSID(policy string) string {
 
 // mtaSTSHandler serves the policy at the path that RFC 8461 section 3.3 gives, under each host name.
 func mtaSTSHandler(policy string) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/mta-sts.txt", func(writer http.ResponseWriter, _ *http.Request) {
+	router := http.NewServeMux()
+	router.HandleFunc("GET /.well-known/mta-sts.txt", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "text/plain")
 		writer.Write([]byte(policy))
 	})
-	return mux
+	return router
 }

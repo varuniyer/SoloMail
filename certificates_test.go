@@ -45,7 +45,7 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 	mtaSTSNames := []string{"mta-sts.example.org", "mta-sts.example.net"}
 	dnsPort := serveDNS(t, account, "127.0.0.1:0")
 	open := func() *certificates {
-		opened, err := openCertificates(path, "mail.example.org", mtaSTSNames, desec{managementClient.api, serverToken.Secret, managementClient.client}, authority.url+"/directory")
+		opened, err := openCertificates(path, "mail.example.org", mtaSTSNames, desec{managementClient.apiURL, serverToken.Secret, managementClient.client}, authority.url+"/directory")
 		if err != nil {
 			t.Fatal(err)
 		}

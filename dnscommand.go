@@ -37,7 +37,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	dkimPublicKeyFile := flags.String("dkim-public-key", "", "file that holds the DKIM public key in PEM")
 	certificateAuthorityDomain := flags.String("certificate-authority-domain", "letsencrypt.org", "domain name that names the certificate authority in a CAA record")
 	mtaSTSPolicy := mtaSTSFlags(flags)
-	api := flags.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
+	apiURL := flags.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	if err != nil {
 		return err
 	}
-	managementClient := desec{*api, secret, httpsClient(roots)}
+	managementClient := desec{*apiURL, secret, httpsClient(roots)}
 	tokens, err := managementClient.tokens(ctx)
 	if err != nil {
 		return err
@@ -192,7 +192,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		}
 		defer func() { result = errors.Join(result, managementClient.deleteToken(run.ID)) }()
 		for _, zone := range slices.Sorted(maps.Keys(changed)) {
-			if err := (desec{*api, run.Secret, managementClient.client}).write(ctx, zone, changed[zone]); err != nil {
+			if err := (desec{*apiURL, run.Secret, managementClient.client}).write(ctx, zone, changed[zone]); err != nil {
 				return err
 			}
 			for _, rrset := range changed[zone] {

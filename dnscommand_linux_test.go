@@ -73,7 +73,7 @@ func dnsArguments(t *testing.T, managementClient desec) (arguments []string, dki
 		t.Fatal(err)
 	}
 	return []string{"-hostname", "mail.example.org", "-domains", "example.org,example.net", "-address", "127.0.0.1", "-spf", "v=spf1 include:spf.example.com -all",
-		"-dkim-selector", "selector", "-dkim-public-key", keyFile, "-desec-api", managementClient.api}, "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(public)
+		"-dkim-selector", "selector", "-dkim-public-key", keyFile, "-desec-api", managementClient.apiURL}, "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(public)
 }
 
 // runDNS runs the command in the test's process with the management secret typed at a
@@ -159,7 +159,7 @@ func TestDNSCommandWritesTheRecordsAndCreatesTheServersToken(t *testing.T) {
 	}
 
 	// The server's token writes its two RRsets from the server's address and no other RRset.
-	server := desec{managementClient.api, strings.TrimSuffix(printed, "\n"), managementClient.client}
+	server := desec{managementClient.apiURL, strings.TrimSuffix(printed, "\n"), managementClient.client}
 	if created := account.tokens[1]; created.Secret != server.token || created.Name != "solomail mail.example.org" || !slices.Equal(created.AllowedSubnets, []string{"127.0.0.1/32"}) ||
 		created.MaxAge != nil || len(created.policies) != 3 || created.policies[0].PermWrite {
 		t.Fatalf("the server's token = %+v, and the command printed %q", created, printed)
@@ -263,7 +263,7 @@ func startDNSProcess(t *testing.T, account *fakeDesec, managementClient desec) (
 	arguments, _ := dnsArguments(t, managementClient)
 	directory := t.TempDir()
 	// SSL_CERT_FILE names the roots that Go trusts, so the process verifies the fake's certificate.
-	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.api, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
+	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.apiURL, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

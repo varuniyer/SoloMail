@@ -33,10 +33,10 @@ func httpsClient(roots *x509.CertPool) *http.Client {
 	}
 }
 
-// A desec sends requests to deSEC's API under one token. api is the API's URL up to its last path
+// A desec sends requests to deSEC's API under one token. apiURL is the API's URL up to its last path
 // segment, as in "https://desec.io/api/v1".
 type desec struct {
-	api    string
+	apiURL string
 	token  string
 	client *http.Client
 }
@@ -82,7 +82,7 @@ type desecPolicy struct {
 // request sends the body as JSON and reads a 2xx answer's JSON into the answer. An answer other
 // than 2xx and 429 is an error.
 func (d desec) request(ctx context.Context, method, path string, body, answer any) error {
-	if !strings.HasPrefix(d.api, "https://") {
+	if !strings.HasPrefix(d.apiURL, "https://") {
 		return errors.New("The URL of deSEC's API must begin with https://.")
 	}
 	var encoded []byte
@@ -93,7 +93,7 @@ func (d desec) request(ctx context.Context, method, path string, body, answer an
 		}
 	}
 	for {
-		request, err := http.NewRequestWithContext(ctx, method, d.api+path, bytes.NewReader(encoded))
+		request, err := http.NewRequestWithContext(ctx, method, d.apiURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			return err
 		}

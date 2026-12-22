@@ -88,11 +88,11 @@ func openCertificates(path, hostname string, mtaSTSNames []string, provider dese
 			if err != nil {
 				return nil, err
 			}
-			der, err := x509.MarshalPKCS8PrivateKey(made)
+			encodedPrivateKey, err := x509.MarshalPKCS8PrivateKey(made)
 			if err != nil {
 				return nil, err
 			}
-			*encoded = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+			*encoded = string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedPrivateKey}))
 			if err := saveJSON(path, opened.state); err != nil {
 				return nil, err
 			}

@@ -190,12 +190,12 @@ func (s *deliverySession) data(content []byte) *reply {
 	helo := hostCharacters(s.connection.helo)
 	spfDomain := s.connection.helo
 	spfProperty := authenticationProperty{"smtp.helo", helo}
-	at := strings.LastIndex(s.sender, "@")
-	if at >= 0 {
-		spfDomain = s.sender[at+1:]
+	atSignIndex := strings.LastIndex(s.sender, "@")
+	if atSignIndex >= 0 {
+		spfDomain = s.sender[atSignIndex+1:]
 		spfProperty = authenticationProperty{"smtp.mailfrom", hostCharacters(spfDomain)}
 	}
-	spfResult := checkSPF(lookups, s.resolver, s.connection.peer.IP, s.connection.helo, s.sender[:max(at, 0)], spfDomain)
+	spfResult := checkSPF(lookups, s.resolver, s.connection.peer.IP, s.connection.helo, s.sender[:max(atSignIndex, 0)], spfDomain)
 	results := []authenticationResult{{"spf", spfResult, []authenticationProperty{spfProperty}}}
 	fields, afterHeader := splitHeader(content)
 	// A message that ends inside its header has no body for a signature to cover.
