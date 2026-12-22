@@ -38,9 +38,9 @@ func TestTokenProbabilityIsRobinsons(t *testing.T) {
 // the others come from a numerical integration of the chi-square density.
 func TestChiSquareTailAgreesWithTheTableAndTheDensity(t *testing.T) {
 	for _, test := range []struct {
-		chiSquare float64
-		degrees   int
-		expected  float64
+		chiSquare        float64
+		degreesOfFreedom int
+		expected         float64
 	}{
 		{5.991, 2, 0.0500116150265723},
 		{9.488, 4, 0.04999440557798803},
@@ -59,8 +59,8 @@ func TestChiSquareTailAgreesWithTheTableAndTheDensity(t *testing.T) {
 		{1e6, 300, 0},
 		{math.Inf(1), 300, 0},
 	} {
-		if tail := chiSquareTail(test.chiSquare, test.degrees); !near(tail, test.expected) || tail > 1 {
-			t.Errorf("chiSquareTail(%v, %d) = %v in place of %v", test.chiSquare, test.degrees, tail, test.expected)
+		if tail := chiSquareTail(test.chiSquare, test.degreesOfFreedom); !near(tail, test.expected) || tail > 1 {
+			t.Errorf("chiSquareTail(%v, %d) = %v in place of %v", test.chiSquare, test.degreesOfFreedom, tail, test.expected)
 		}
 	}
 }

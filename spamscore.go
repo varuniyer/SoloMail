@@ -26,14 +26,14 @@ func tokenProbability(spam, ham, spamTotal, hamTotal uint64) float64 {
 
 // chiSquareTail returns the probability that a chi-square variable with an even number of degrees
 // of freedom is at least chiSquare. An exponential that underflows is a tail below the smallest float64.
-func chiSquareTail(chiSquare float64, degrees int) float64 {
+func chiSquareTail(chiSquare float64, degreesOfFreedom int) float64 {
 	half := chiSquare / 2
 	term := math.Exp(-half)
 	if term == 0 {
 		return 0
 	}
 	sum := term
-	for index := 1; index < degrees/2; index++ {
+	for index := 1; index < degreesOfFreedom/2; index++ {
 		term *= half / float64(index)
 		sum += term
 	}
@@ -55,6 +55,6 @@ func spamScore(probabilities []float64) float64 {
 		chiSquare -= 2 * math.Log(probability)
 		complementChiSquare -= 2 * math.Log(1-probability)
 	}
-	degrees := 2 * len(significant)
-	return (1 + chiSquareTail(chiSquare, degrees) - chiSquareTail(complementChiSquare, degrees)) / 2
+	degreesOfFreedom := 2 * len(significant)
+	return (1 + chiSquareTail(chiSquare, degreesOfFreedom) - chiSquareTail(complementChiSquare, degreesOfFreedom)) / 2
 }

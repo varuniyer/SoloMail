@@ -38,10 +38,10 @@ func TestSpamBayes(t *testing.T) {
 	randomSource := rand.New(rand.NewPCG(3, 4))
 
 	// The chi-squares reach from zero past the 1,490 at which the exponential underflows, and the
-	// degrees are each even number up to the 300 of 150 tokens.
-	for degrees := 2.0; degrees <= 300; degrees += 2 {
-		for _, chiSquare := range []float64{0, 1e-9, 0.5, degrees / 2, degrees, 2 * degrees, 700, 1400, 1500, 3000, randomSource.Float64() * 2 * degrees} {
-			inputs.Tails = append(inputs.Tails, [2]float64{chiSquare, degrees})
+	// degreesOfFreedom are each even number up to the 300 of 150 tokens.
+	for degreesOfFreedom := 2.0; degreesOfFreedom <= 300; degreesOfFreedom += 2 {
+		for _, chiSquare := range []float64{0, 1e-9, 0.5, degreesOfFreedom / 2, degreesOfFreedom, 2 * degreesOfFreedom, 700, 1400, 1500, 3000, randomSource.Float64() * 2 * degreesOfFreedom} {
+			inputs.Tails = append(inputs.Tails, [2]float64{chiSquare, degreesOfFreedom})
 		}
 	}
 

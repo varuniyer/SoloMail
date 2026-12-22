@@ -142,8 +142,8 @@ func (s *server) serveConnection(socket net.Conn) {
 			active.reset()
 		}
 	}
-	// answerStep answers with the refusal, or with the code and the text where the refusal is nil.
-	answerStep := func(refusal *reply, code int, text string) bool {
+	// answerOrRefuse answers with the refusal, or with the code and the text where the refusal is nil.
+	answerOrRefuse := func(refusal *reply, code int, text string) bool {
 		if refusal != nil {
 			code, text = refusal.code, refusal.text
 		}
@@ -255,7 +255,7 @@ func (s *server) serveConnection(socket net.Conn) {
 			case refusal != nil:
 				answer(refusal.code, refusal.text)
 			default:
-				mailed = answerStep(active.mail(sender), 250, "2.1.0 The server takes the sender.")
+				mailed = answerOrRefuse(active.mail(sender), 250, "2.1.0 The server takes the sender.")
 			}
 		case "RCPT":
 			recipient, parameters, wellFormed := path(argument, "TO:")
@@ -266,7 +266,7 @@ func (s *server) serveConnection(socket net.Conn) {
 				answer(501, "5.1.3 RCPT must read TO:<address> with an address that this server can read and no parameter.")
 			case recipients == s.recipientLimit:
 				answer(452, "4.5.3 The message has as many recipients as this server takes for one message.")
-			case answerStep(active.rcpt(recipient), 250, "2.1.5 The server takes the recipient."):
+			case answerOrRefuse(active.rcpt(recipient), 250, "2.1.5 The server takes the recipient."):
 				recipients++
 			}
 		case "DATA":
@@ -306,7 +306,7 @@ func (s *server) serveConnection(socket net.Conn) {
 			}
 			if size > s.messageBytes {
 				answer(tooLarge.code, tooLarge.text)
-			} else if answerStep(active.data(content), 250, "2.0.0 The disk holds the message.") {
+			} else if answerOrRefuse(active.data(content), 250, "2.0.0 The disk holds the message.") {
 				commands = 0
 			}
 			reset()

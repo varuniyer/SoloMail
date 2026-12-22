@@ -29,9 +29,9 @@ func readSecret(ctx context.Context, terminal *os.File, prompt string) (string, 
 		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), readTerminalSettings, uintptr(unsafe.Pointer(&settings))); errno != 0 {
 			return "", errors.New("Standard input must be a terminal, because solomail reads a secret there with the echo off.")
 		}
-		silent := settings
-		silent.Lflag &^= syscall.ECHO
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), writeTerminalSettings, uintptr(unsafe.Pointer(&silent))); errno != 0 {
+		withoutEcho := settings
+		withoutEcho.Lflag &^= syscall.ECHO
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), writeTerminalSettings, uintptr(unsafe.Pointer(&withoutEcho))); errno != 0 {
 			return "", errno
 		}
 		fmt.Fprint(os.Stderr, prompt)

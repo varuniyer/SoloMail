@@ -143,10 +143,10 @@ func TestHashCommandStopsAtATypedCtrlZWithTheTerminalsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitPrompt()
-	silent := changed
-	silent.Lflag &^= syscall.ECHO
-	if continued := settings(); continued != silent {
-		t.Fatalf("the terminal's settings are %+v while the continued command waits, and %+v are the changed settings without the echo", continued, silent)
+	withoutEcho := changed
+	withoutEcho.Lflag &^= syscall.ECHO
+	if continued := settings(); continued != withoutEcho {
+		t.Fatalf("the terminal's settings are %+v while the continued command waits, and %+v are the changed settings without the echo", continued, withoutEcho)
 	}
 	if _, err := person.WriteString(typedPassword + "\n"); err != nil {
 		t.Fatal(err)
