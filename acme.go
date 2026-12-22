@@ -50,8 +50,8 @@ var base64URL = base64.RawURLEncoding
 
 // jwk returns the account's public key as a JSON Web Key with its members in the order of their
 // names, which is the form whose SHA-256 is the key's thumbprint (RFC 7638 section 3).
-func (c *acmeClient) jwk() []byte {
-	public, _ := c.key.PublicKey.ECDH()
+func (acme *acmeClient) jwk() []byte {
+	public, _ := acme.key.PublicKey.ECDH()
 	point := public.Bytes()
 	encoded, _ := json.Marshal(map[string]string{"crv": "P-256", "kty": "EC", "x": base64URL.EncodeToString(point[1:33]), "y": base64URL.EncodeToString(point[33:])})
 	return encoded
@@ -59,7 +59,7 @@ func (c *acmeClient) jwk() []byte {
 
 // fetch sends the request and returns the body of a 2xx answer of at most responseBytes with the
 // answer's header. Each URL that the server names must begin with "https://".
-func (c *acmeClient) fetch(ctx context.Context, method, url string, body []byte) ([]byte, http.Header, error) {
+func (acme *acmeClient) fetch(ctx context.Context, method, url string, body []byte) ([]byte, http.Header, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return nil, nil, fmt.Errorf("The ACME server's URLs must begin with https://, and one is %.200q.", url)
 	}
@@ -68,14 +68,14 @@ func (c *acmeClient) fetch(ctx context.Context, method, url string, body []byte)
 		return nil, nil, err
 	}
 	request.Header.Set("Content-Type", "application/jose+json")
-	response, err := c.client.Do(request)
+	response, err := acme.client.Do(request)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer response.Body.Close()
 	content, err := io.ReadAll(io.LimitReader(response.Body, responseBytes+1))
 	if nonce := response.Header.Get("Replay-Nonce"); nonce != "" {
-		c.nonce = nonce
+		acme.nonce = nonce
 	}
 	switch {
 	case err != nil:
@@ -95,14 +95,14 @@ type acmeProblem struct {
 	body   []byte
 }
 
-func (p *acmeProblem) Error() string {
-	return fmt.Sprintf("The ACME server answered %s: %.500s", p.status, p.body)
+func (problem *acmeProblem) Error() string {
+	return fmt.Sprintf("The ACME server answered %s: %.500s", problem.status, problem.body)
 }
 
 // post sends the payload's JSON to the URL as a JWS under the account key (RFC 8555 section 6.2),
 // and an empty payload for nil, which is a POST-as-GET. It sends the request again under the
 // answer's nonce where the server refuses the nonce.
-func (c *acmeClient) post(ctx context.Context, url string, payload any) ([]byte, http.Header, error) {
+func (acme *acmeClient) post(ctx context.Context, url string, payload any) ([]byte, http.Header, error) {
 	var marshaledPayload []byte
 	if payload != nil {
 		var err error
@@ -111,29 +111,29 @@ func (c *acmeClient) post(ctx context.Context, url string, payload any) ([]byte,
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		if c.nonce == "" {
-			if _, _, err := c.fetch(ctx, http.MethodHead, c.urls.NewNonce, nil); err != nil {
+		if acme.nonce == "" {
+			if _, _, err := acme.fetch(ctx, http.MethodHead, acme.urls.NewNonce, nil); err != nil {
 				return nil, nil, err
 			}
 		}
-		protected := map[string]any{"alg": "ES256", "nonce": c.nonce, "url": url, "kid": c.account}
+		protected := map[string]any{"alg": "ES256", "nonce": acme.nonce, "url": url, "kid": acme.account}
 		// The request that creates or finds the account names the key itself.
-		if c.account == "" {
+		if acme.account == "" {
 			delete(protected, "kid")
-			protected["jwk"] = json.RawMessage(c.jwk())
+			protected["jwk"] = json.RawMessage(acme.jwk())
 		}
-		c.nonce = ""
+		acme.nonce = ""
 		marshaled, _ := json.Marshal(protected)
 		encodedProtected, encodedPayload := base64URL.EncodeToString(marshaled), base64URL.EncodeToString(marshaledPayload)
 		digest := sha256.Sum256([]byte(encodedProtected + "." + encodedPayload))
-		r, s, err := ecdsa.Sign(rand.Reader, c.key, digest[:])
+		signatureR, signatureS, err := ecdsa.Sign(rand.Reader, acme.key, digest[:])
 		if err != nil {
 			return nil, nil, err
 		}
 		// An ES256 signature is the two numbers as 32 bytes each (RFC 7518 section 3.4).
 		body, _ := json.Marshal(map[string]string{"protected": encodedProtected, "payload": encodedPayload,
-			"signature": base64URL.EncodeToString(append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...))})
-		content, header, err := c.fetch(ctx, http.MethodPost, url, body)
+			"signature": base64URL.EncodeToString(append(signatureR.FillBytes(make([]byte, 32)), signatureS.FillBytes(make([]byte, 32))...))})
+		content, header, err := acme.fetch(ctx, http.MethodPost, url, body)
 		var problem *acmeProblem
 		if attempt < 3 && errors.As(err, &problem) && bytes.Contains(problem.body, []byte("urn:ietf:params:acme:error:badNonce")) {
 			continue
@@ -144,10 +144,10 @@ func (c *acmeClient) post(ctx context.Context, url string, payload any) ([]byte,
 
 // poll reads the order or the authorization at the URL until its status is "valid" and returns
 // its JSON. It waits between the reads as long as the answer's Retry-After header says, or two seconds.
-func (c *acmeClient) poll(ctx context.Context, url string) ([]byte, error) {
+func (acme *acmeClient) poll(ctx context.Context, url string) ([]byte, error) {
 	for {
 		var polled struct{ Status string }
-		content, header, err := c.post(ctx, url, nil)
+		content, header, err := acme.post(ctx, url, nil)
 		if err == nil {
 			err = json.Unmarshal(content, &polled)
 		}
@@ -174,12 +174,12 @@ func (c *acmeClient) poll(ctx context.Context, url string) ([]byte, error) {
 // obtain orders a certificate for the names and the key and returns its chain in PEM. For each
 // name, present gets the key authorization of each challenge type that the server offers, puts the
 // response of one type in place, and returns that type and a function that removes the response.
-func (c *acmeClient) obtain(ctx context.Context, names []string, key crypto.Signer,
+func (acme *acmeClient) obtain(ctx context.Context, names []string, key crypto.Signer,
 	present func(ctx context.Context, name string, keyAuthorizations map[string]string) (string, func(), error)) ([]byte, error) {
-	if c.urls.NewOrder == "" {
-		content, _, err := c.fetch(ctx, http.MethodGet, c.directory, nil)
+	if acme.urls.NewOrder == "" {
+		content, _, err := acme.fetch(ctx, http.MethodGet, acme.directory, nil)
 		if err == nil {
-			err = json.Unmarshal(content, &c.urls)
+			err = json.Unmarshal(content, &acme.urls)
 		}
 		if err != nil {
 			return nil, err
@@ -187,18 +187,18 @@ func (c *acmeClient) obtain(ctx context.Context, names []string, key crypto.Sign
 	}
 	// The server answers with the URL of the key's account, which it creates where the key has none.
 	// The request agrees to the server's terms of service, as RFC 8555 section 7.3 requires.
-	if c.account == "" {
-		_, header, err := c.post(ctx, c.urls.NewAccount, map[string]bool{"termsOfServiceAgreed": true})
+	if acme.account == "" {
+		_, header, err := acme.post(ctx, acme.urls.NewAccount, map[string]bool{"termsOfServiceAgreed": true})
 		if err != nil {
 			return nil, err
 		}
-		c.account = header.Get("Location")
+		acme.account = header.Get("Location")
 	}
 	identifiers := make([]map[string]string, len(names))
 	for index, name := range names {
 		identifiers[index] = map[string]string{"type": "dns", "value": name}
 	}
-	content, header, err := c.post(ctx, c.urls.NewOrder, map[string]any{"identifiers": identifiers})
+	content, header, err := acme.post(ctx, acme.urls.NewOrder, map[string]any{"identifiers": identifiers})
 	var order acmeOrder
 	if err == nil {
 		err = json.Unmarshal(content, &order)
@@ -207,10 +207,10 @@ func (c *acmeClient) obtain(ctx context.Context, names []string, key crypto.Sign
 		return nil, err
 	}
 	orderURL := header.Get("Location")
-	thumbprint := sha256.Sum256(c.jwk())
+	thumbprint := sha256.Sum256(acme.jwk())
 	for _, url := range order.Authorizations {
 		var authorization acmeAuthorization
-		content, _, err := c.post(ctx, url, nil)
+		content, _, err := acme.post(ctx, url, nil)
 		if err == nil {
 			err = json.Unmarshal(content, &authorization)
 		}
@@ -231,10 +231,10 @@ func (c *acmeClient) obtain(ctx context.Context, names []string, key crypto.Sign
 			return nil, err
 		}
 		defer remove()
-		if _, _, err := c.post(ctx, challengeURLs[presented], struct{}{}); err != nil {
+		if _, _, err := acme.post(ctx, challengeURLs[presented], struct{}{}); err != nil {
 			return nil, err
 		}
-		if _, err := c.poll(ctx, url); err != nil {
+		if _, err := acme.poll(ctx, url); err != nil {
 			return nil, err
 		}
 	}
@@ -242,15 +242,15 @@ func (c *acmeClient) obtain(ctx context.Context, names []string, key crypto.Sign
 	if err != nil {
 		return nil, err
 	}
-	if _, _, err := c.post(ctx, order.Finalize, map[string]string{"csr": base64URL.EncodeToString(request)}); err != nil {
+	if _, _, err := acme.post(ctx, order.Finalize, map[string]string{"csr": base64URL.EncodeToString(request)}); err != nil {
 		return nil, err
 	}
-	if content, err = c.poll(ctx, orderURL); err == nil {
+	if content, err = acme.poll(ctx, orderURL); err == nil {
 		err = json.Unmarshal(content, &order)
 	}
 	if err != nil {
 		return nil, err
 	}
-	chain, _, err := c.post(ctx, order.Certificate, nil)
+	chain, _, err := acme.post(ctx, order.Certificate, nil)
 	return chain, err
 }
