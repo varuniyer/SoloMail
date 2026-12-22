@@ -45,12 +45,12 @@ type fakeResolver struct {
 	unansweredNames map[string]bool
 }
 
-func (f fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+func (fakeDNS fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
 	name = strings.TrimSuffix(name, ".")
-	if f.failing[name] {
+	if fakeDNS.failing[name] {
 		return nil, &net.DNSError{Name: name, IsTemporary: true}
 	}
-	if records, found := f.records[name]; found {
+	if records, found := fakeDNS.records[name]; found {
 		return records, nil
 	}
 	return nil, &net.DNSError{Name: name, IsNotFound: true}
@@ -60,15 +60,15 @@ func (fakeResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) 
 	return nil, &net.DNSError{Name: name, IsNotFound: true}
 }
 
-func (f fakeResolver) LookupIPAddr(lookups context.Context, name string) ([]net.IPAddr, error) {
-	if f.unansweredNames[name] {
+func (fakeDNS fakeResolver) LookupIPAddr(lookups context.Context, name string) ([]net.IPAddr, error) {
+	if fakeDNS.unansweredNames[name] {
 		<-lookups.Done()
 		return nil, lookups.Err()
 	}
-	if f.failing[name] {
+	if fakeDNS.failing[name] {
 		return nil, &net.DNSError{Name: name, IsTemporary: true}
 	}
-	if addresses, found := f.addresses[name]; found {
+	if addresses, found := fakeDNS.addresses[name]; found {
 		return addresses, nil
 	}
 	return nil, &net.DNSError{Name: name, IsNotFound: true}

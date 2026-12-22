@@ -31,13 +31,13 @@ type zoneResolver map[string][]zoneRecord
 
 // records returns the texts of the name's records of the types, after any CNAME record of the
 // name. A name without such a record gets the error that DNS reports for one.
-func (z zoneResolver) records(name string, types ...string) ([]zoneRecord, error) {
+func (zone zoneResolver) records(name string, types ...string) ([]zoneRecord, error) {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	var found []zoneRecord
-	for _, record := range z[name] {
+	for _, record := range zone[name] {
 		switch {
 		case record.Type == "CNAME":
-			return z.records(record.Text, types...)
+			return zone.records(record.Text, types...)
 		case record.Type == "TIMEOUT" && len(found) == 0:
 			return nil, &net.DNSError{Name: name, IsTimeout: true}
 		case record.Type == "CNAMELOOP":
@@ -52,8 +52,8 @@ func (z zoneResolver) records(name string, types ...string) ([]zoneRecord, error
 	return found, nil
 }
 
-func (z zoneResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
-	records, err := z.records(name, "TXT")
+func (zone zoneResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+	records, err := zone.records(name, "TXT")
 	var texts []string
 	for _, record := range records {
 		texts = append(texts, record.Text)
@@ -61,8 +61,8 @@ func (z zoneResolver) LookupTXT(_ context.Context, name string) ([]string, error
 	return texts, err
 }
 
-func (z zoneResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
-	records, err := z.records(name, "MX")
+func (zone zoneResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
+	records, err := zone.records(name, "MX")
 	var exchanges []*net.MX
 	for _, record := range records {
 		exchanges = append(exchanges, &net.MX{Host: record.Text, Pref: record.Preference})
@@ -70,8 +70,8 @@ func (z zoneResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error
 	return exchanges, err
 }
 
-func (z zoneResolver) LookupIPAddr(_ context.Context, name string) ([]net.IPAddr, error) {
-	records, err := z.records(name, "A", "AAAA")
+func (zone zoneResolver) LookupIPAddr(_ context.Context, name string) ([]net.IPAddr, error) {
+	records, err := zone.records(name, "A", "AAAA")
 	var addresses []net.IPAddr
 	for _, record := range records {
 		addresses = append(addresses, net.IPAddr{IP: net.ParseIP(record.Text)})
@@ -80,7 +80,7 @@ func (z zoneResolver) LookupIPAddr(_ context.Context, name string) ([]net.IPAddr
 }
 
 // LookupAddr finds the PTR records under the address's name in in-addr.arpa or ip6.arpa.
-func (z zoneResolver) LookupAddr(_ context.Context, address string) ([]string, error) {
+func (zone zoneResolver) LookupAddr(_ context.Context, address string) ([]string, error) {
 	parsed := netip.MustParseAddr(address)
 	labels := strings.Split(parsed.String(), ".")
 	suffix := "in-addr.arpa"
@@ -88,7 +88,7 @@ func (z zoneResolver) LookupAddr(_ context.Context, address string) ([]string, e
 		labels, suffix = strings.Split(fmt.Sprintf("%x", parsed.As16()), ""), "ip6.arpa"
 	}
 	slices.Reverse(labels)
-	records, err := z.records(strings.Join(labels, ".")+"."+suffix, "PTR")
+	records, err := zone.records(strings.Join(labels, ".")+"."+suffix, "PTR")
 	var names []string
 	for _, record := range records {
 		names = append(names, record.Text+".")

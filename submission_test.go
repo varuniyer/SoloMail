@@ -50,8 +50,8 @@ type relayedMessage struct {
 	content    string
 }
 
-func (r *fakeRelay) NewSession(*smtp.Conn) (smtp.Session, error) {
-	return &fakeRelaySession{relay: r}, nil
+func (relayServer *fakeRelay) NewSession(*smtp.Conn) (smtp.Session, error) {
+	return &fakeRelaySession{relay: relayServer}, nil
 }
 
 type fakeRelaySession struct {
@@ -60,59 +60,59 @@ type fakeRelaySession struct {
 	message       relayedMessage
 }
 
-func (s *fakeRelaySession) AuthMechanisms() []string {
+func (relaySession *fakeRelaySession) AuthMechanisms() []string {
 	return []string{sasl.Plain}
 }
 
-func (s *fakeRelaySession) Auth(string) (sasl.Server, error) {
+func (relaySession *fakeRelaySession) Auth(string) (sasl.Server, error) {
 	return sasl.NewPlainServer(func(_, user, password string) error {
-		s.relay.recordsMutex.Lock()
-		defer s.relay.recordsMutex.Unlock()
-		s.relay.logins = append(s.relay.logins, user+" "+password)
+		relaySession.relay.recordsMutex.Lock()
+		defer relaySession.relay.recordsMutex.Unlock()
+		relaySession.relay.logins = append(relaySession.relay.logins, user+" "+password)
 		if user != relayUser || password != relayPassword {
 			return smtp.ErrAuthFailed
 		}
-		s.authenticated = true
+		relaySession.authenticated = true
 		return nil
 	}), nil
 }
 
-func (s *fakeRelaySession) Mail(sender string, _ *smtp.MailOptions) error {
-	if !s.authenticated {
+func (relaySession *fakeRelaySession) Mail(sender string, _ *smtp.MailOptions) error {
+	if !relaySession.authenticated {
 		return smtp.ErrAuthRequired
 	}
-	s.message = relayedMessage{sender: sender}
+	relaySession.message = relayedMessage{sender: sender}
 	return nil
 }
 
-func (s *fakeRelaySession) Rcpt(to string, _ *smtp.RcptOptions) error {
-	if refusal, refused := s.relay.recipientRefusals[to]; refused {
+func (relaySession *fakeRelaySession) Rcpt(to string, _ *smtp.RcptOptions) error {
+	if refusal, refused := relaySession.relay.recipientRefusals[to]; refused {
 		return refusal
 	}
-	s.message.recipients = append(s.message.recipients, to)
+	relaySession.message.recipients = append(relaySession.message.recipients, to)
 	return nil
 }
 
-func (s *fakeRelaySession) Data(message io.Reader) error {
+func (relaySession *fakeRelaySession) Data(message io.Reader) error {
 	content, err := io.ReadAll(message)
 	if err != nil {
 		return err
 	}
-	s.relay.recordsMutex.Lock()
-	defer s.relay.recordsMutex.Unlock()
-	if len(s.relay.dataRefusals) > 0 {
-		refusal := s.relay.dataRefusals[0]
-		s.relay.dataRefusals = s.relay.dataRefusals[1:]
+	relaySession.relay.recordsMutex.Lock()
+	defer relaySession.relay.recordsMutex.Unlock()
+	if len(relaySession.relay.dataRefusals) > 0 {
+		refusal := relaySession.relay.dataRefusals[0]
+		relaySession.relay.dataRefusals = relaySession.relay.dataRefusals[1:]
 		return refusal
 	}
-	s.message.content = string(content)
-	s.relay.messages = append(s.relay.messages, s.message)
+	relaySession.message.content = string(content)
+	relaySession.relay.messages = append(relaySession.relay.messages, relaySession.message)
 	return nil
 }
 
-func (s *fakeRelaySession) Reset() {}
+func (relaySession *fakeRelaySession) Reset() {}
 
-func (s *fakeRelaySession) Logout() error {
+func (relaySession *fakeRelaySession) Logout() error {
 	return nil
 }
 

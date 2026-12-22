@@ -49,12 +49,12 @@ var everyAddress = []string{"0.0.0.0/0", "::/0"}
 // durationSyntax matches the durations that deSEC reads for max_age, "[DD] [[HH:]MM:]ss[.uuuuuu]".
 var durationSyntax = regexp.MustCompile(`^(?:(\d+) )?(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.\d{1,6})?$`)
 
-func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if a.before != nil {
-		a.before(request)
+func (fakeService *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if fakeService.before != nil {
+		fakeService.before(request)
 	}
-	a.stateMutex.Lock()
-	defer a.stateMutex.Unlock()
+	fakeService.stateMutex.Lock()
+	defer fakeService.stateMutex.Unlock()
 	answer := func(status int, value any) {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(status)
@@ -65,8 +65,8 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 	refuse := func(status int, detail string) {
 		answer(status, map[string]string{"detail": detail})
 	}
-	if a.throttled > 0 {
-		a.throttled--
+	if fakeService.throttled > 0 {
+		fakeService.throttled--
 		writer.Header().Set("Retry-After", "1")
 		refuse(http.StatusTooManyRequests, "Request was throttled. Expected available in 1 second.")
 		return
@@ -75,12 +75,12 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 	// deSEC answers 401 to an unknown secret, to a token past its max_age, and to a client outside
 	// the token's allowed_subnets alike.
 	secret, _ := strings.CutPrefix(request.Header.Get("Authorization"), "Token ")
-	place := slices.IndexFunc(a.tokens, func(token *fakeToken) bool { return token.Secret == secret })
+	place := slices.IndexFunc(fakeService.tokens, func(token *fakeToken) bool { return token.Secret == secret })
 	if place < 0 {
 		refuse(http.StatusUnauthorized, "Invalid token.")
 		return
 	}
-	token := a.tokens[place]
+	token := fakeService.tokens[place]
 	host, _, _ := net.SplitHostPort(request.RemoteAddr)
 	client := netip.MustParseAddr(host).Unmap()
 	admitted := slices.ContainsFunc(token.AllowedSubnets, func(subnet string) bool { return netip.MustParsePrefix(subnet).Contains(client) })
@@ -91,27 +91,27 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 			maxAgeSeconds += number * []int{86400, 3600, 60, 1}[index]
 		}
 	}
-	if !admitted || token.MaxAge != nil && !a.now().Before(token.created.Add(time.Duration(maxAgeSeconds)*time.Second)) {
+	if !admitted || token.MaxAge != nil && !fakeService.now().Before(token.created.Add(time.Duration(maxAgeSeconds)*time.Second)) {
 		refuse(http.StatusUnauthorized, "Invalid token.")
 		return
 	}
 
 	segments := strings.Split(strings.Trim(strings.TrimPrefix(request.URL.Path, "/api/v1/"), "/"), "/")
 	changed := func() {
-		a.changes = append(a.changes, request.Method+" "+request.URL.Path+" under "+token.Name)
+		fakeService.changes = append(fakeService.changes, request.Method+" "+request.URL.Path+" under "+token.Name)
 	}
 	switch {
 	case segments[0] == "auth" && !token.manages:
 		refuse(http.StatusForbidden, "You do not have permission to perform this action.")
 	case len(segments) == 2 && segments[0] == "auth" && request.Method == http.MethodGet:
-		listed := make([]desecToken, len(a.tokens))
-		for index, held := range a.tokens {
+		listed := make([]desecToken, len(fakeService.tokens))
+		for index, held := range fakeService.tokens {
 			listed[index] = held.desecToken
 			listed[index].Secret = ""
 		}
 		answer(http.StatusOK, listed)
 	case len(segments) == 2 && segments[0] == "auth" && request.Method == http.MethodPost:
-		added := fakeToken{desecToken: desecToken{AllowedSubnets: slices.Clone(everyAddress)}, created: a.now()}
+		added := fakeToken{desecToken: desecToken{AllowedSubnets: slices.Clone(everyAddress)}, created: fakeService.now()}
 		// The members are raw so that a null allowed_subnets, which deSEC refuses, differs from a missing one.
 		var members map[string]json.RawMessage
 		if json.NewDecoder(request.Body).Decode(&members) != nil {
@@ -137,25 +137,25 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 			refuse(http.StatusBadRequest, "A field of the token has invalid content.")
 			return
 		}
-		a.tokensCreated++
-		added.ID, added.Secret = fmt.Sprintf("token-%d", a.tokensCreated), fmt.Sprintf("secret-of-token-%d", a.tokensCreated)
-		a.tokens = append(a.tokens, &added)
+		fakeService.tokensCreated++
+		added.ID, added.Secret = fmt.Sprintf("token-%d", fakeService.tokensCreated), fmt.Sprintf("secret-of-token-%d", fakeService.tokensCreated)
+		fakeService.tokens = append(fakeService.tokens, &added)
 		changed()
 		answer(http.StatusCreated, added.desecToken)
 	case len(segments) == 3 && segments[0] == "auth" && request.Method == http.MethodDelete:
-		if place := slices.IndexFunc(a.tokens, func(held *fakeToken) bool { return held.ID == segments[2] }); place >= 0 {
-			a.removed = append(a.removed, a.tokens[place])
-			a.tokens = slices.Delete(a.tokens, place, place+1)
+		if place := slices.IndexFunc(fakeService.tokens, func(held *fakeToken) bool { return held.ID == segments[2] }); place >= 0 {
+			fakeService.removed = append(fakeService.removed, fakeService.tokens[place])
+			fakeService.tokens = slices.Delete(fakeService.tokens, place, place+1)
 			changed()
 		}
 		answer(http.StatusNoContent, nil)
 	case len(segments) == 5 && segments[0] == "auth" && segments[3] == "policies":
-		place := slices.IndexFunc(a.tokens, func(held *fakeToken) bool { return held.ID == segments[2] })
+		place := slices.IndexFunc(fakeService.tokens, func(held *fakeToken) bool { return held.ID == segments[2] })
 		if place < 0 {
 			refuse(http.StatusNotFound, "Not found.")
 			return
 		}
-		subject := a.tokens[place]
+		subject := fakeService.tokens[place]
 		if request.Method == http.MethodGet {
 			answer(http.StatusOK, append([]desecPolicy{}, subject.policies...))
 			return
@@ -172,7 +172,7 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		}
 		coversZone := policy.Domain == nil
 		if !coversZone {
-			_, coversZone = a.zones[*policy.Domain]
+			_, coversZone = fakeService.zones[*policy.Domain]
 		}
 		repeated := slices.ContainsFunc(subject.policies, func(held desecPolicy) bool { return scope(held) == scope(policy) })
 		if request.Method != http.MethodPost || repeated || !coversZone || len(subject.policies) == 0 && scope(policy) != scope(desecPolicy{}) {
@@ -184,13 +184,13 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		answer(http.StatusCreated, policy)
 	case len(segments) == 1 && segments[0] == "domains" && request.Method == http.MethodGet:
 		listed := []map[string]any{}
-		for zone := range a.zones {
+		for zone := range fakeService.zones {
 			listed = append(listed, map[string]any{"name": zone, "minimum_ttl": minimumTTL})
 		}
 		answer(http.StatusOK, listed)
 	case len(segments) == 3 && segments[0] == "domains" && segments[2] == "rrsets":
 		zone := segments[1]
-		held, zoneExists := a.zones[zone]
+		held, zoneExists := fakeService.zones[zone]
 		if !zoneExists {
 			refuse(http.StatusNotFound, "Not found.")
 			return
@@ -236,7 +236,7 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 				held = append(held, write)
 			}
 		}
-		a.zones[zone] = held
+		fakeService.zones[zone] = held
 		changed()
 		answer(http.StatusOK, writes)
 	default:
