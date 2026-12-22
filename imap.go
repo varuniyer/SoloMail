@@ -94,13 +94,13 @@ type imapServer struct {
 	connections    chan struct{}
 }
 
-func (s *imapServer) serve(listener net.Listener) error {
+func (imapService *imapServer) serve(listener net.Listener) error {
 	for {
 		socket, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go s.serveConnection(socket)
+		go imapService.serveConnection(socket)
 	}
 }
 
@@ -122,24 +122,24 @@ type fetchItem struct {
 
 // serveConnection speaks IMAP with one client until either side ends the connection. The capacity
 // of connections is the number of clients that the server speaks with at a time.
-func (s *imapServer) serveConnection(socket net.Conn) {
+func (imapService *imapServer) serveConnection(socket net.Conn) {
 	defer socket.Close()
 	reader, writer := bufio.NewReaderSize(socket, commandBytes), bufio.NewWriter(socket)
 	flush := func() bool {
-		socket.SetWriteDeadline(time.Now().Add(s.timeout))
+		socket.SetWriteDeadline(time.Now().Add(imapService.timeout))
 		return writer.Flush() == nil
 	}
 	defer flush()
 	untagged := func(format string, values ...any) {
 		fmt.Fprintf(writer, "* "+format+"\r\n", values...)
 	}
-	socket.SetDeadline(time.Now().Add(s.timeout))
+	socket.SetDeadline(time.Now().Add(imapService.timeout))
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && encrypted.Handshake() != nil {
 		return
 	}
 	select {
-	case s.connections <- struct{}{}:
-		defer func() { <-s.connections }()
+	case imapService.connections <- struct{}{}:
+		defer func() { <-imapService.connections }()
 	default:
 		untagged("BYE The server speaks with as many clients as it takes at a time.")
 		return
@@ -174,7 +174,7 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	// isNamed tells whether the mailbox is the store's mailbox of the name. It locks the store,
 	// which DELETE and RENAME lock before a mailbox, so its caller holds no mailbox's lock.
 	isNamed := func(candidate *mailbox, name string) bool {
-		held, found := s.store.existing(name)
+		held, found := imapService.store.existing(name)
 		return found && candidate == held
 	}
 	// trainByFlags trains the filter on each message of the selected mailbox whose UID names the
@@ -192,7 +192,7 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 				trainedAs[selected.messagePath(uid)] = "read"
 			}
 		}
-		s.filter.train(trainedAs)
+		imapService.filter.train(trainedAs)
 	}
 	deselect := func() {
 		if selected != nil {
@@ -307,9 +307,9 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	untagged("OK [CAPABILITY %s] solomail is ready.", imapCapabilities)
 commands:
 	for !ending && flush() {
-		wait := s.timeout
+		wait := imapService.timeout
 		if authenticated {
-			wait = s.idleTimeout
+			wait = imapService.idleTimeout
 		}
 		line, complete := readLine(wait)
 		if !complete {
@@ -323,7 +323,7 @@ commands:
 		budget := int64(commandBytes - len(line))
 		words := strings.Fields(line)
 		if authenticated && len(words) > 1 && strings.EqualFold(words[1], "APPEND") {
-			budget += s.messageBytes
+			budget += imapService.messageBytes
 		}
 		for marker := literalMarker.FindStringSubmatch(line); marker != nil; marker = literalMarker.FindStringSubmatch(line) {
 			size, err := strconv.ParseInt(marker[1], 10, 64)
@@ -344,11 +344,11 @@ commands:
 				}
 			}
 			literal := make([]byte, size)
-			socket.SetReadDeadline(time.Now().Add(s.messageTimeout))
+			socket.SetReadDeadline(time.Now().Add(imapService.messageTimeout))
 			if _, err := io.ReadFull(reader, literal); err != nil {
 				return
 			}
-			if line, complete = readLine(s.timeout); !complete {
+			if line, complete = readLine(imapService.timeout); !complete {
 				return
 			}
 			if budget -= size + int64(len(line)); budget < 0 {
@@ -357,7 +357,7 @@ commands:
 			}
 			lines, literals = append(lines, line), append(literals, string(literal))
 		}
-		socket.SetWriteDeadline(time.Now().Add(s.timeout))
+		socket.SetWriteDeadline(time.Now().Add(imapService.timeout))
 		tag, verb, arguments, wellFormed := parseCommand(lines, literals)
 		if tag == "" {
 			untagged("BAD A command begins with a tag and a name.")
@@ -385,12 +385,12 @@ commands:
 		// login answers a login with the name and the password. Each failure waits for loginPause
 		// before its answer.
 		login := func(user, password string) {
-			if s.account.authenticates(user, password) {
+			if imapService.account.authenticates(user, password) {
 				authenticated = true
 				answer("OK", "[CAPABILITY "+imapCapabilities+"] The login succeeded.")
 				return
 			}
-			time.Sleep(s.loginPause)
+			time.Sleep(imapService.loginPause)
 			answer("NO", "[AUTHENTICATIONFAILED] The login failed.")
 			if failedLogins++; failedLogins == loginAttempts {
 				untagged("BYE The connection has failed as many logins as this server takes.")
@@ -449,7 +449,7 @@ commands:
 				if !flush() {
 					return
 				}
-				if response[1], complete = readLine(s.timeout); !complete {
+				if response[1], complete = readLine(imapService.timeout); !complete {
 					return
 				}
 			}
@@ -493,9 +493,9 @@ commands:
 				outsideGrammar()
 				break
 			}
-			s.store.mailboxesMutex.Lock()
-			held := slices.Sorted(maps.Keys(s.store.mailboxes))
-			s.store.mailboxesMutex.Unlock()
+			imapService.store.mailboxesMutex.Lock()
+			held := slices.Sorted(maps.Keys(imapService.store.mailboxes))
+			imapService.store.mailboxesMutex.Unlock()
 			for _, name := range held {
 				attributes := `\HasNoChildren`
 				if holdsBelow(held, name) {
@@ -517,11 +517,11 @@ commands:
 				break
 			}
 			name, valid := storedName(strings.TrimSuffix(names[0], "."))
-			if _, found := s.store.existing(name); found || !valid {
+			if _, found := imapService.store.existing(name); found || !valid {
 				answer("NO", "The server takes a new name that a mailbox may carry.")
 				break
 			}
-			if err := s.store.createWithAncestors(name); err != nil {
+			if err := imapService.store.createWithAncestors(name); err != nil {
 				log.Print(err)
 				answer("NO", "The server failed to create the mailbox.")
 				break
@@ -534,8 +534,8 @@ commands:
 				break
 			}
 			name, _ := storedName(names[0])
-			s.store.mailboxesMutex.Lock()
-			deleted, found := s.store.mailboxes[name]
+			imapService.store.mailboxesMutex.Lock()
+			deleted, found := imapService.store.mailboxes[name]
 			var err error
 			var refusal error
 			switch {
@@ -543,18 +543,18 @@ commands:
 				refusal = errors.New("[NONEXISTENT] The server holds no mailbox of that name.")
 			case name == "INBOX":
 				refusal = errors.New("[CANNOT] The INBOX stays.")
-			case holdsBelow(slices.Collect(maps.Keys(s.store.mailboxes)), name):
+			case holdsBelow(slices.Collect(maps.Keys(imapService.store.mailboxes)), name):
 				refusal = errors.New("[HASCHILDREN] The mailboxes below this one go first.")
 			default:
 				// A session that has selected the mailbox sees each of its messages go.
-				delete(s.store.mailboxes, name)
+				delete(imapService.store.mailboxes, name)
 				deleted.stateMutex.Lock()
 				err = os.RemoveAll(deleted.directory)
 				deleted.state.Messages = nil
 				deleted.notify()
 				deleted.stateMutex.Unlock()
 			}
-			s.store.mailboxesMutex.Unlock()
+			imapService.store.mailboxesMutex.Unlock()
 			switch {
 			case refusal != nil:
 				answer("NO", refusal.Error())
@@ -572,34 +572,34 @@ commands:
 			}
 			source, _ := storedName(names[0])
 			target, valid := storedName(strings.TrimSuffix(names[1], "."))
-			s.store.mailboxesMutex.Lock()
+			imapService.store.mailboxesMutex.Lock()
 			var err error
 			var refusal error
-			if _, taken := s.store.mailboxes[target]; taken || !valid || strings.HasPrefix(target, source+".") {
+			if _, taken := imapService.store.mailboxes[target]; taken || !valid || strings.HasPrefix(target, source+".") {
 				refusal = errors.New("The new name must be one that a mailbox may carry and that none carries, outside of the old name's levels.")
-			} else if _, found := s.store.mailboxes[source]; !found || source == "INBOX" {
+			} else if _, found := imapService.store.mailboxes[source]; !found || source == "INBOX" {
 				refusal = errors.New("The server renames an existing mailbox other than the INBOX.")
 			} else {
-				for _, name := range slices.Collect(maps.Keys(s.store.mailboxes)) {
-					if renamed := s.store.mailboxes[name]; err == nil && (name == source || strings.HasPrefix(name, source+".")) {
+				for _, name := range slices.Collect(maps.Keys(imapService.store.mailboxes)) {
+					if renamed := imapService.store.mailboxes[name]; err == nil && (name == source || strings.HasPrefix(name, source+".")) {
 						renamed.stateMutex.Lock()
 						newName := target + name[len(source):]
-						directory := filepath.Join(s.store.directory, newName)
+						directory := filepath.Join(imapService.store.directory, newName)
 						if err = os.Rename(renamed.directory, directory); err == nil {
 							renamed.directory = directory
-							delete(s.store.mailboxes, name)
-							s.store.mailboxes[newName] = renamed
+							delete(imapService.store.mailboxes, name)
+							imapService.store.mailboxes[newName] = renamed
 						}
 						renamed.stateMutex.Unlock()
 					}
 				}
 				if err == nil {
-					err = syncDirectory(s.store.directory)
+					err = syncDirectory(imapService.store.directory)
 				}
 			}
-			s.store.mailboxesMutex.Unlock()
+			imapService.store.mailboxesMutex.Unlock()
 			if err == nil && refusal == nil {
-				err = s.store.createWithAncestors(target)
+				err = imapService.store.createWithAncestors(target)
 			}
 			switch {
 			case refusal != nil:
@@ -616,7 +616,7 @@ commands:
 				break
 			}
 			name, _ := storedName(arguments[0].text)
-			opened, found := s.store.existing(name)
+			opened, found := imapService.store.existing(name)
 			if !found {
 				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
 				break
@@ -657,7 +657,7 @@ commands:
 				break
 			}
 			name, _ := storedName(names[0])
-			opened, found := s.store.existing(name)
+			opened, found := imapService.store.existing(name)
 			if !found {
 				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
 				break
@@ -753,7 +753,7 @@ commands:
 				break
 			}
 			name, _ := storedName(arguments[0].text)
-			target, found := s.store.existing(name)
+			target, found := imapService.store.existing(name)
 			if !found {
 				answer("NO", "[TRYCREATE] The server holds no mailbox of that name.")
 				break
@@ -852,7 +852,7 @@ commands:
 				break
 			}
 			name, _ := storedName(names[1])
-			target, found := s.store.existing(name)
+			target, found := imapService.store.existing(name)
 			if !found {
 				answer("NO", "[TRYCREATE] The server holds no mailbox of that name.")
 				break
@@ -917,7 +917,7 @@ commands:
 					trainedAs[target.messagePath(uid)] = "ham"
 				}
 			}
-			s.filter.train(trainedAs)
+			imapService.filter.train(trainedAs)
 			answer("OK", copied)
 		case "FETCH", "UID FETCH":
 			if len(arguments) != 2 {
@@ -1119,7 +1119,7 @@ commands:
 			fmt.Fprint(writer, "+ The server reports each change until DONE.\r\n")
 			// The client's DONE ends the wait, so the session reads the next line while it waits.
 			done := make(chan bool, 1)
-			socket.SetReadDeadline(time.Now().Add(s.idleTimeout))
+			socket.SetReadDeadline(time.Now().Add(imapService.idleTimeout))
 			go func() {
 				line, err := reader.ReadSlice('\n')
 				done <- err == nil && strings.EqualFold(string(line), "DONE\r\n")
