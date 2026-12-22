@@ -108,16 +108,16 @@ func openSpamFilter(path, hostname string) *spamFilter {
 
 // score returns the spam score of a message with the tokens, and false while the filter is
 // trained on fewer than minimumTrained messages of spam or of ham.
-func (f *spamFilter) score(tokens []string) (float64, bool) {
-	f.stateMutex.Lock()
-	defer f.stateMutex.Unlock()
-	if min(f.state.Spam, f.state.Ham) < f.minimum {
+func (filter *spamFilter) score(tokens []string) (float64, bool) {
+	filter.stateMutex.Lock()
+	defer filter.stateMutex.Unlock()
+	if min(filter.state.Spam, filter.state.Ham) < filter.minimum {
 		return 0, false
 	}
 	var probabilities []float64
 	for _, token := range tokens {
-		if counts, found := f.state.Tokens[token]; found {
-			probabilities = append(probabilities, tokenProbability(counts.Spam, counts.Ham, f.state.Spam, f.state.Ham))
+		if counts, found := filter.state.Tokens[token]; found {
+			probabilities = append(probabilities, tokenProbability(counts.Spam, counts.Ham, filter.state.Spam, filter.state.Ham))
 		}
 	}
 	return spamScore(probabilities), true
@@ -126,7 +126,7 @@ func (f *spamFilter) score(tokens []string) (float64, bool) {
 // count adds the units of a training as "spam", "ham", or "read" to the totals and to each
 // token's counts, or takes them away, while the caller holds stateMutex. A token leaves the state
 // when its counts reach zero.
-func (f *spamFilter) count(tokens []string, as string, add bool) {
+func (filter *spamFilter) count(tokens []string, as string, add bool) {
 	units := trainingUnits[as]
 	changed := func(held uint64) uint64 {
 		if add {
@@ -136,22 +136,22 @@ func (f *spamFilter) count(tokens []string, as string, add bool) {
 		return held - min(held, units)
 	}
 	if as == "spam" {
-		f.state.Spam = changed(f.state.Spam)
+		filter.state.Spam = changed(filter.state.Spam)
 	} else {
-		f.state.Ham = changed(f.state.Ham)
+		filter.state.Ham = changed(filter.state.Ham)
 	}
 	for _, token := range tokens {
-		counts := f.state.Tokens[token]
+		counts := filter.state.Tokens[token]
 		if as == "spam" {
 			counts.Spam = changed(counts.Spam)
 		} else {
 			counts.Ham = changed(counts.Ham)
 		}
-		counts.Training = f.state.Trainings
+		counts.Training = filter.state.Trainings
 		if counts.Spam+counts.Ham == 0 {
-			delete(f.state.Tokens, token)
+			delete(filter.state.Tokens, token)
 		} else {
-			f.state.Tokens[token] = counts
+			filter.state.Tokens[token] = counts
 		}
 	}
 }
@@ -159,8 +159,8 @@ func (f *spamFilter) count(tokens []string, as string, add bool) {
 // train trains the filter on the message in each file as what stands beside the file's path, and
 // saves the state where a training changed it. "spam" and "ham" replace every earlier training
 // of a message, and "read" trains only a message without one.
-func (f *spamFilter) train(trainedAs map[string]string) {
-	if f == nil {
+func (filter *spamFilter) train(trainedAs map[string]string) {
+	if filter == nil {
 		return
 	}
 	changed := false
@@ -178,48 +178,48 @@ func (f *spamFilter) train(trainedAs map[string]string) {
 		if err != nil {
 			continue
 		}
-		tokens := tokenize(content, f.hostname)
+		tokens := tokenize(content, filter.hostname)
 		key := fmt.Sprintf("%x", sha256.Sum256(content))
-		f.stateMutex.Lock()
-		if earlier := f.state.Messages[key].As; earlier != as && (as != "read" || earlier == "") {
-			f.state.Trainings++
+		filter.stateMutex.Lock()
+		if earlier := filter.state.Messages[key].As; earlier != as && (as != "read" || earlier == "") {
+			filter.state.Trainings++
 			if earlier != "" {
-				f.count(tokens, earlier, false)
+				filter.count(tokens, earlier, false)
 			}
-			f.count(tokens, as, true)
-			f.state.Messages[key] = trainedMessage{as, f.state.Trainings}
+			filter.count(tokens, as, true)
+			filter.state.Messages[key] = trainedMessage{as, filter.state.Trainings}
 			changed = true
 		}
-		f.stateMutex.Unlock()
+		filter.stateMutex.Unlock()
 	}
 	if !changed {
 		return
 	}
-	f.saving.Lock()
-	defer f.saving.Unlock()
-	f.stateMutex.Lock()
+	filter.saving.Lock()
+	defer filter.saving.Unlock()
+	filter.stateMutex.Lock()
 	// docs/spam-filter.md states what an eviction leaves.
-	if len(f.state.Tokens) > f.tokenLimit {
-		tokens := slices.SortedFunc(maps.Keys(f.state.Tokens), func(first, second string) int {
-			firstCounts, secondCounts := f.state.Tokens[first], f.state.Tokens[second]
+	if len(filter.state.Tokens) > filter.tokenLimit {
+		tokens := slices.SortedFunc(maps.Keys(filter.state.Tokens), func(first, second string) int {
+			firstCounts, secondCounts := filter.state.Tokens[first], filter.state.Tokens[second]
 			return cmp.Or(cmp.Compare(firstCounts.Spam+firstCounts.Ham, secondCounts.Spam+secondCounts.Ham), cmp.Compare(firstCounts.Training, secondCounts.Training), cmp.Compare(first, second))
 		})
-		for _, token := range tokens[:len(tokens)-f.tokenLimit*9/10] {
-			delete(f.state.Tokens, token)
+		for _, token := range tokens[:len(tokens)-filter.tokenLimit*9/10] {
+			delete(filter.state.Tokens, token)
 		}
 	}
-	if len(f.state.Messages) > f.messageLimit {
-		keys := slices.SortedFunc(maps.Keys(f.state.Messages), func(first, second string) int {
-			return cmp.Compare(f.state.Messages[first].Training, f.state.Messages[second].Training)
+	if len(filter.state.Messages) > filter.messageLimit {
+		keys := slices.SortedFunc(maps.Keys(filter.state.Messages), func(first, second string) int {
+			return cmp.Compare(filter.state.Messages[first].Training, filter.state.Messages[second].Training)
 		})
-		for _, key := range keys[:len(keys)-f.messageLimit*9/10] {
-			delete(f.state.Messages, key)
+		for _, key := range keys[:len(keys)-filter.messageLimit*9/10] {
+			delete(filter.state.Messages, key)
 		}
 	}
-	content, err := json.Marshal(f.state)
-	f.stateMutex.Unlock()
+	content, err := json.Marshal(filter.state)
+	filter.stateMutex.Unlock()
 	if err == nil {
-		err = saveJSON(f.path, json.RawMessage(content))
+		err = saveJSON(filter.path, json.RawMessage(content))
 	}
 	if err != nil {
 		log.Print(err)

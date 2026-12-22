@@ -59,26 +59,26 @@ func openStore(directory string) (*store, error) {
 }
 
 // mailbox returns the mailbox of the name, which it creates on the first use of a new name.
-func (s *store) mailbox(name string) (*mailbox, error) {
-	s.mailboxesMutex.Lock()
-	defer s.mailboxesMutex.Unlock()
-	if opened, found := s.mailboxes[name]; found {
+func (mailStore *store) mailbox(name string) (*mailbox, error) {
+	mailStore.mailboxesMutex.Lock()
+	defer mailStore.mailboxesMutex.Unlock()
+	if opened, found := mailStore.mailboxes[name]; found {
 		return opened, nil
 	}
-	opened, err := openMailbox(filepath.Join(s.directory, name), max(uint32(time.Now().Unix()), s.newestUIDValidity+1))
+	opened, err := openMailbox(filepath.Join(mailStore.directory, name), max(uint32(time.Now().Unix()), mailStore.newestUIDValidity+1))
 	if err == nil {
-		s.mailboxes[name] = opened
-		s.newestUIDValidity = max(s.newestUIDValidity, opened.state.UIDValidity)
+		mailStore.mailboxes[name] = opened
+		mailStore.newestUIDValidity = max(mailStore.newestUIDValidity, opened.state.UIDValidity)
 	}
 	return opened, err
 }
 
 // createWithAncestors opens the mailbox of the name and each mailbox above it, so a client that
 // lists level by level finds it.
-func (s *store) createWithAncestors(name string) error {
+func (mailStore *store) createWithAncestors(name string) error {
 	for end := 0; end <= len(name); end++ {
 		if end == len(name) || name[end] == '.' {
-			if _, err := s.mailbox(name[:end]); err != nil {
+			if _, err := mailStore.mailbox(name[:end]); err != nil {
 				return err
 			}
 		}
@@ -87,10 +87,10 @@ func (s *store) createWithAncestors(name string) error {
 }
 
 // existing leaves a name without a mailbox as it is, where mailbox creates one.
-func (s *store) existing(name string) (*mailbox, bool) {
-	s.mailboxesMutex.Lock()
-	defer s.mailboxesMutex.Unlock()
-	opened, found := s.mailboxes[name]
+func (mailStore *store) existing(name string) (*mailbox, bool) {
+	mailStore.mailboxesMutex.Lock()
+	defer mailStore.mailboxesMutex.Unlock()
+	opened, found := mailStore.mailboxes[name]
 	return opened, found
 }
 
@@ -180,24 +180,24 @@ func openMailbox(directory string, uidValidity uint32) (*mailbox, error) {
 	return opened, opened.saveState()
 }
 
-func (m *mailbox) statePath() string {
-	return filepath.Join(m.directory, ".solomail.json")
+func (storedMailbox *mailbox) statePath() string {
+	return filepath.Join(storedMailbox.directory, ".solomail.json")
 }
 
 // messagePath names the file that holds the message with the UID.
-func (m *mailbox) messagePath(uid uint32) string {
-	return filepath.Join(m.directory, strconv.FormatUint(uint64(uid), 10))
+func (storedMailbox *mailbox) messagePath(uid uint32) string {
+	return filepath.Join(storedMailbox.directory, strconv.FormatUint(uint64(uid), 10))
 }
 
-func (m *mailbox) saveState() error {
-	err := saveJSON(m.statePath(), m.state)
-	m.notify()
+func (storedMailbox *mailbox) saveState() error {
+	err := saveJSON(storedMailbox.statePath(), storedMailbox.state)
+	storedMailbox.notify()
 	return err
 }
 
 // notify skips a watcher whose channel is full.
-func (m *mailbox) notify() {
-	for watcher := range m.watchers {
+func (storedMailbox *mailbox) notify() {
+	for watcher := range storedMailbox.watchers {
 		select {
 		case watcher <- struct{}{}:
 		default:
@@ -207,8 +207,8 @@ func (m *mailbox) notify() {
 
 // find returns the place of the message with the UID in the state's messages, or the place where
 // a message with that UID would stand.
-func (m *mailbox) find(uid uint32) (int, bool) {
-	return slices.BinarySearchFunc(m.state.Messages, uid, func(stored storedMessage, uid uint32) int { return cmp.Compare(stored.UID, uid) })
+func (storedMailbox *mailbox) find(uid uint32) (int, bool) {
+	return slices.BinarySearchFunc(storedMailbox.state.Messages, uid, func(stored storedMessage, uid uint32) int { return cmp.Compare(stored.UID, uid) })
 }
 
 // saveJSON replaces the file with the value's JSON through a rename and returns once the disk holds
@@ -234,8 +234,8 @@ func saveJSON(path string, value any) error {
 
 // deliver stores the content as a new message with the flags and the internal date, and returns
 // its UID once the disk holds the file under that name.
-func (m *mailbox) deliver(content io.Reader, flags []string, internalDate time.Time) (uint32, error) {
-	temporary, err := os.CreateTemp(m.directory, temporaryPrefix)
+func (storedMailbox *mailbox) deliver(content io.Reader, flags []string, internalDate time.Time) (uint32, error) {
+	temporary, err := os.CreateTemp(storedMailbox.directory, temporaryPrefix)
 	if err != nil {
 		return 0, err
 	}
@@ -248,34 +248,34 @@ func (m *mailbox) deliver(content io.Reader, flags []string, internalDate time.T
 	if err != nil {
 		return 0, err
 	}
-	m.stateMutex.Lock()
-	defer m.stateMutex.Unlock()
-	uid := m.state.NextUID
-	return uid, m.add([]string{temporary.Name()}, []storedMessage{{Flags: flags, InternalDate: internalDate, Size: info.Size()}})
+	storedMailbox.stateMutex.Lock()
+	defer storedMailbox.stateMutex.Unlock()
+	uid := storedMailbox.state.NextUID
+	return uid, storedMailbox.add([]string{temporary.Name()}, []storedMessage{{Flags: flags, InternalDate: internalDate, Size: info.Size()}})
 }
 
 // add gives each temporary file of the directory the next UID as its name, for the message at the
 // same place, while the caller holds stateMutex. The state file gains the messages before the files
 // take their names, so an addition that stops between the two steps leaves UIDs that stay unused.
-func (m *mailbox) add(temporaryFileNames []string, added []storedMessage) error {
-	held := len(m.state.Messages)
+func (storedMailbox *mailbox) add(temporaryFileNames []string, added []storedMessage) error {
+	held := len(storedMailbox.state.Messages)
 	for index := range added {
-		added[index].UID = m.state.NextUID
-		m.state.NextUID++
+		added[index].UID = storedMailbox.state.NextUID
+		storedMailbox.state.NextUID++
 	}
-	m.state.Messages = append(m.state.Messages, added...)
-	err := m.saveState()
+	storedMailbox.state.Messages = append(storedMailbox.state.Messages, added...)
+	err := storedMailbox.saveState()
 	for index, temporary := range temporaryFileNames {
 		if err == nil {
-			err = os.Rename(temporary, m.messagePath(added[index].UID))
+			err = os.Rename(temporary, storedMailbox.messagePath(added[index].UID))
 		}
 	}
 	if err != nil {
 		// The next opening drops what the state file may hold of these messages.
-		m.state.Messages = m.state.Messages[:held]
+		storedMailbox.state.Messages = storedMailbox.state.Messages[:held]
 		return err
 	}
-	return syncDirectory(m.directory)
+	return syncDirectory(storedMailbox.directory)
 }
 
 func writeAndSync(file *os.File, content io.Reader) error {
