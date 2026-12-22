@@ -224,18 +224,18 @@ type dkimSigner struct {
 
 // signatureField returns the DKIM-Signature field of a message with the header's fields and the
 // rest of the message, in the relaxed canonical forms.
-func (d dkimSigner) signatureField(fields []headerField, afterHeader []byte, now time.Time) (string, error) {
+func (signer dkimSigner) signatureField(fields []headerField, afterHeader []byte, now time.Time) (string, error) {
 	algorithm, hashFunction := "ed25519-sha256", crypto.Hash(0)
-	_, longEnoughRSA := dkimRSAKey(d.key.Public())
+	_, longEnoughRSA := dkimRSAKey(signer.key.Public())
 	if longEnoughRSA {
 		algorithm, hashFunction = "rsa-sha256", crypto.SHA256
 	}
-	if _, isEd25519 := d.key.Public().(ed25519.PublicKey); !isEd25519 && !longEnoughRSA {
+	if _, isEd25519 := signer.key.Public().(ed25519.PublicKey); !isEd25519 && !longEnoughRSA {
 		return "", fmt.Errorf("The DKIM key must be an Ed25519 key or an RSA key of %d bits or more.", dkimRSABits)
 	}
 	tags := fmt.Sprintf(" a=%s; c=relaxed/relaxed; d=%s; s=%s; t=%d; v=1;\r\n\th=%s;\r\n\tbh=%s;\r\n\tb=",
-		algorithm, d.domain, d.selector, now.Unix(), signedHeaderNames, base64.StdEncoding.EncodeToString(sha256Of(dkimCanonicalBody(afterHeader, true))))
-	signature, err := d.key.Sign(rand.Reader, dkimHeaderHash(fields, strings.Split(signedHeaderNames, ":"),
+		algorithm, signer.domain, signer.selector, now.Unix(), signedHeaderNames, base64.StdEncoding.EncodeToString(sha256Of(dkimCanonicalBody(afterHeader, true))))
+	signature, err := signer.key.Sign(rand.Reader, dkimHeaderHash(fields, strings.Split(signedHeaderNames, ":"),
 		headerField{name: "dkim-signature", value: strings.ReplaceAll(tags, "\r\n", "")}, true), hashFunction)
 	return "DKIM-Signature:" + tags + base64.StdEncoding.EncodeToString(signature) + "\r\n", err
 }

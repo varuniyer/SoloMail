@@ -52,12 +52,12 @@ type desecRRset struct {
 
 // MarshalJSON writes an empty array for no Records, because deSEC deletes an RRset only for
 // "records": [] (its RRset documentation), and a nil slice would encode as null.
-func (r desecRRset) MarshalJSON() ([]byte, error) {
+func (rrset desecRRset) MarshalJSON() ([]byte, error) {
 	type plain desecRRset
-	if r.Records == nil {
-		r.Records = []string{}
+	if rrset.Records == nil {
+		rrset.Records = []string{}
 	}
-	return json.Marshal(plain(r))
+	return json.Marshal(plain(rrset))
 }
 
 // A desecToken is deSEC's JSON for a token. Secret holds the secret in the answer that creates the
@@ -81,8 +81,8 @@ type desecPolicy struct {
 
 // request sends the body as JSON and reads a 2xx answer's JSON into the answer. An answer other
 // than 2xx and 429 is an error.
-func (d desec) request(ctx context.Context, method, path string, body, answer any) error {
-	if !strings.HasPrefix(d.apiURL, "https://") {
+func (desecClient desec) request(ctx context.Context, method, path string, body, answer any) error {
+	if !strings.HasPrefix(desecClient.apiURL, "https://") {
 		return errors.New("The URL of deSEC's API must begin with https://.")
 	}
 	var encoded []byte
@@ -93,13 +93,13 @@ func (d desec) request(ctx context.Context, method, path string, body, answer an
 		}
 	}
 	for {
-		request, err := http.NewRequestWithContext(ctx, method, d.apiURL+path, bytes.NewReader(encoded))
+		request, err := http.NewRequestWithContext(ctx, method, desecClient.apiURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			return err
 		}
-		request.Header.Set("Authorization", "Token "+d.token)
+		request.Header.Set("Authorization", "Token "+desecClient.token)
 		request.Header.Set("Content-Type", "application/json")
-		response, err := d.client.Do(request)
+		response, err := desecClient.client.Do(request)
 		if err != nil {
 			return err
 		}
@@ -128,11 +128,11 @@ func (d desec) request(ctx context.Context, method, path string, body, answer an
 	}
 }
 
-func (d desec) zones(ctx context.Context) ([]string, error) {
+func (desecClient desec) zones(ctx context.Context) ([]string, error) {
 	var domains []struct {
 		Name string `json:"name"`
 	}
-	err := d.request(ctx, http.MethodGet, "/domains/", nil, &domains)
+	err := desecClient.request(ctx, http.MethodGet, "/domains/", nil, &domains)
 	names := make([]string, len(domains))
 	for index, domain := range domains {
 		names[index] = domain.Name
@@ -151,41 +151,41 @@ func zoneOf(zones []string, name string) (zone, subname string, found bool) {
 	return zone, strings.TrimSuffix(strings.TrimSuffix(name, zone), "."), found
 }
 
-func (d desec) rrsets(ctx context.Context, zone string) ([]desecRRset, error) {
+func (desecClient desec) rrsets(ctx context.Context, zone string) ([]desecRRset, error) {
 	var held []desecRRset
-	return held, d.request(ctx, http.MethodGet, "/domains/"+zone+"/rrsets/", nil, &held)
+	return held, desecClient.request(ctx, http.MethodGet, "/domains/"+zone+"/rrsets/", nil, &held)
 }
 
 // write creates, replaces, or deletes each of the RRsets in the zone, all of them or none.
-func (d desec) write(ctx context.Context, zone string, rrsets []desecRRset) error {
-	return d.request(ctx, http.MethodPatch, "/domains/"+zone+"/rrsets/", rrsets, nil)
+func (desecClient desec) write(ctx context.Context, zone string, rrsets []desecRRset) error {
+	return desecClient.request(ctx, http.MethodPatch, "/domains/"+zone+"/rrsets/", rrsets, nil)
 }
 
-func (d desec) tokens(ctx context.Context) ([]desecToken, error) {
+func (desecClient desec) tokens(ctx context.Context) ([]desecToken, error) {
 	var held []desecToken
-	return held, d.request(ctx, http.MethodGet, "/auth/tokens/", nil, &held)
+	return held, desecClient.request(ctx, http.MethodGet, "/auth/tokens/", nil, &held)
 }
 
-func (d desec) policies(ctx context.Context, id string) ([]desecPolicy, error) {
+func (desecClient desec) policies(ctx context.Context, id string) ([]desecPolicy, error) {
 	var held []desecPolicy
-	return held, d.request(ctx, http.MethodGet, "/auth/tokens/"+id+"/policies/rrsets/", nil, &held)
+	return held, desecClient.request(ctx, http.MethodGet, "/auth/tokens/"+id+"/policies/rrsets/", nil, &held)
 }
 
 // deleteToken deletes the token with the ID, and succeeds where deSEC lacks such a token. The
 // request has 90 seconds of its own, which outlast a wait of deSEC's one-minute rate limit, so a
 // signal that ends the command's other requests leaves the deletion running.
-func (d desec) deleteToken(id string) error {
+func (desecClient desec) deleteToken(id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	return d.request(ctx, http.MethodDelete, "/auth/tokens/"+id+"/", nil, nil)
+	return desecClient.request(ctx, http.MethodDelete, "/auth/tokens/"+id+"/", nil, nil)
 }
 
 // createToken creates the token and gives it a default policy that forbids every write, and then
 // one policy for each permitted RRset, which names a zone, a subname, and a type. deSEC lets a
 // token without policies write every RRset, so a token whose policies fail is deleted.
-func (d desec) createToken(ctx context.Context, token desecToken, permitted [][3]string) (desecToken, error) {
+func (desecClient desec) createToken(ctx context.Context, token desecToken, permitted [][3]string) (desecToken, error) {
 	var created desecToken
-	if err := d.request(ctx, http.MethodPost, "/auth/tokens/", token, &created); err != nil {
+	if err := desecClient.request(ctx, http.MethodPost, "/auth/tokens/", token, &created); err != nil {
 		return created, err
 	}
 	policies := []desecPolicy{{}}
@@ -193,8 +193,8 @@ func (d desec) createToken(ctx context.Context, token desecToken, permitted [][3
 		policies = append(policies, desecPolicy{&rrset[0], &rrset[1], &rrset[2], true})
 	}
 	for _, policy := range policies {
-		if err := d.request(ctx, http.MethodPost, "/auth/tokens/"+created.ID+"/policies/rrsets/", policy, nil); err != nil {
-			return created, errors.Join(err, d.deleteToken(created.ID))
+		if err := desecClient.request(ctx, http.MethodPost, "/auth/tokens/"+created.ID+"/policies/rrsets/", policy, nil); err != nil {
+			return created, errors.Join(err, desecClient.deleteToken(created.ID))
 		}
 	}
 	return created, nil
