@@ -35,7 +35,7 @@ func serveDNS(t *testing.T, account *fakeDesec, address string) string {
 			builder.StartQuestions()
 			builder.Question(question)
 			builder.StartAnswers()
-			account.mutex.Lock()
+			account.stateMutex.Lock()
 			zone, subname, found := zoneOf(slices.Collect(func(yield func(string) bool) {
 				for held := range account.zones {
 					if !yield(held) {
@@ -57,7 +57,7 @@ func serveDNS(t *testing.T, account *fakeDesec, address string) string {
 					}
 				}
 			}
-			account.mutex.Unlock()
+			account.stateMutex.Unlock()
 			if answer, err := builder.Finish(); err == nil {
 				listener.WriteTo(answer, client)
 			}

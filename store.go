@@ -22,7 +22,7 @@ import (
 // a UIDVALIDITY above newestUIDValidity, the largest one that the store has seen.
 type store struct {
 	directory         string
-	mutex             sync.Mutex
+	mailboxesMutex    sync.Mutex
 	mailboxes         map[string]*mailbox
 	newestUIDValidity uint32
 }
@@ -60,8 +60,8 @@ func openStore(directory string) (*store, error) {
 
 // mailbox returns the mailbox of the name, which it creates on the first use of a new name.
 func (s *store) mailbox(name string) (*mailbox, error) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
+	s.mailboxesMutex.Lock()
+	defer s.mailboxesMutex.Unlock()
 	if opened, found := s.mailboxes[name]; found {
 		return opened, nil
 	}
@@ -88,21 +88,21 @@ func (s *store) createWithAncestors(name string) error {
 
 // existing leaves a name without a mailbox as it is, where mailbox creates one.
 func (s *store) existing(name string) (*mailbox, bool) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
+	s.mailboxesMutex.Lock()
+	defer s.mailboxesMutex.Unlock()
 	opened, found := s.mailboxes[name]
 	return opened, found
 }
 
 // A mailbox is a directory that holds a state file and one file per message, named by the UID in
-// decimal. The mutex guards every field, changes counts the flag changes in memory, and each
+// decimal. stateMutex guards every field, changes counts the flag changes in memory, and each
 // watcher is the channel of an IMAP session, which gets a value after each change.
 type mailbox struct {
-	directory string
-	mutex     sync.Mutex
-	state     mailboxState
-	changes   uint64
-	watchers  map[chan struct{}]bool
+	directory  string
+	stateMutex sync.Mutex
+	state      mailboxState
+	changes    uint64
+	watchers   map[chan struct{}]bool
 }
 
 // A storedMessage is what a mailbox's state holds of one message: its UID, its IMAP flags, the time that
@@ -248,14 +248,14 @@ func (m *mailbox) deliver(content io.Reader, flags []string, internalDate time.T
 	if err != nil {
 		return 0, err
 	}
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
+	m.stateMutex.Lock()
+	defer m.stateMutex.Unlock()
 	uid := m.state.NextUID
 	return uid, m.add([]string{temporary.Name()}, []storedMessage{{Flags: flags, InternalDate: internalDate, Size: info.Size()}})
 }
 
 // add gives each temporary file of the directory the next UID as its name, for the message at the
-// same place, while the caller holds the mutex. The state file gains the messages before the files
+// same place, while the caller holds stateMutex. The state file gains the messages before the files
 // take their names, so an addition that stops between the two steps leaves UIDs that stay unused.
 func (m *mailbox) add(temporaryFileNames []string, added []storedMessage) error {
 	held := len(m.state.Messages)

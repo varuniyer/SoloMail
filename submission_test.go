@@ -37,7 +37,7 @@ const (
 // DATA with the next of its dataRefusals while one is left, and RCPT for an address in
 // recipientRefusals with that reply.
 type fakeRelay struct {
-	mutex             sync.Mutex
+	recordsMutex      sync.Mutex
 	logins            []string
 	messages          []relayedMessage
 	dataRefusals      []*smtp.SMTPError
@@ -66,8 +66,8 @@ func (s *fakeRelaySession) AuthMechanisms() []string {
 
 func (s *fakeRelaySession) Auth(string) (sasl.Server, error) {
 	return sasl.NewPlainServer(func(_, user, password string) error {
-		s.relay.mutex.Lock()
-		defer s.relay.mutex.Unlock()
+		s.relay.recordsMutex.Lock()
+		defer s.relay.recordsMutex.Unlock()
 		s.relay.logins = append(s.relay.logins, user+" "+password)
 		if user != relayUser || password != relayPassword {
 			return smtp.ErrAuthFailed
@@ -98,8 +98,8 @@ func (s *fakeRelaySession) Data(message io.Reader) error {
 	if err != nil {
 		return err
 	}
-	s.relay.mutex.Lock()
-	defer s.relay.mutex.Unlock()
+	s.relay.recordsMutex.Lock()
+	defer s.relay.recordsMutex.Unlock()
 	if len(s.relay.dataRefusals) > 0 {
 		refusal := s.relay.dataRefusals[0]
 		s.relay.dataRefusals = s.relay.dataRefusals[1:]

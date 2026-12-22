@@ -196,9 +196,9 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	}
 	deselect := func() {
 		if selected != nil {
-			selected.mutex.Lock()
+			selected.stateMutex.Lock()
 			delete(selected.watchers, watcher)
-			selected.mutex.Unlock()
+			selected.stateMutex.Unlock()
 			selected, view = nil, nil
 		}
 	}
@@ -225,8 +225,8 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	// state: the flags that changed, the messages that arrived, and, where expunges is true, the
 	// messages that are gone.
 	report := func(expunges bool) {
-		selected.mutex.Lock()
-		defer selected.mutex.Unlock()
+		selected.stateMutex.Lock()
+		defer selected.stateMutex.Unlock()
 		kept := view[:0]
 		for _, viewed := range view {
 			index, found := selected.find(viewed.uid)
@@ -251,8 +251,8 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	}
 	// remove saves the state of the selected mailbox only where it removed a message.
 	remove := func(removable func(storedMessage) bool) error {
-		selected.mutex.Lock()
-		defer selected.mutex.Unlock()
+		selected.stateMutex.Lock()
+		defer selected.stateMutex.Unlock()
 		kept := slices.DeleteFunc(slices.Clone(selected.state.Messages), removable)
 		if len(kept) == len(selected.state.Messages) {
 			return nil
@@ -493,9 +493,9 @@ commands:
 				outsideGrammar()
 				break
 			}
-			s.store.mutex.Lock()
+			s.store.mailboxesMutex.Lock()
 			held := slices.Sorted(maps.Keys(s.store.mailboxes))
-			s.store.mutex.Unlock()
+			s.store.mailboxesMutex.Unlock()
 			for _, name := range held {
 				attributes := `\HasNoChildren`
 				if holdsBelow(held, name) {
@@ -534,7 +534,7 @@ commands:
 				break
 			}
 			name, _ := storedName(names[0])
-			s.store.mutex.Lock()
+			s.store.mailboxesMutex.Lock()
 			deleted, found := s.store.mailboxes[name]
 			var err error
 			var refusal error
@@ -548,13 +548,13 @@ commands:
 			default:
 				// A session that has selected the mailbox sees each of its messages go.
 				delete(s.store.mailboxes, name)
-				deleted.mutex.Lock()
+				deleted.stateMutex.Lock()
 				err = os.RemoveAll(deleted.directory)
 				deleted.state.Messages = nil
 				deleted.notify()
-				deleted.mutex.Unlock()
+				deleted.stateMutex.Unlock()
 			}
-			s.store.mutex.Unlock()
+			s.store.mailboxesMutex.Unlock()
 			switch {
 			case refusal != nil:
 				answer("NO", refusal.Error())
@@ -572,7 +572,7 @@ commands:
 			}
 			source, _ := storedName(names[0])
 			target, valid := storedName(strings.TrimSuffix(names[1], "."))
-			s.store.mutex.Lock()
+			s.store.mailboxesMutex.Lock()
 			var err error
 			var refusal error
 			if _, taken := s.store.mailboxes[target]; taken || !valid || strings.HasPrefix(target, source+".") {
@@ -582,7 +582,7 @@ commands:
 			} else {
 				for _, name := range slices.Collect(maps.Keys(s.store.mailboxes)) {
 					if renamed := s.store.mailboxes[name]; err == nil && (name == source || strings.HasPrefix(name, source+".")) {
-						renamed.mutex.Lock()
+						renamed.stateMutex.Lock()
 						newName := target + name[len(source):]
 						directory := filepath.Join(s.store.directory, newName)
 						if err = os.Rename(renamed.directory, directory); err == nil {
@@ -590,14 +590,14 @@ commands:
 							delete(s.store.mailboxes, name)
 							s.store.mailboxes[newName] = renamed
 						}
-						renamed.mutex.Unlock()
+						renamed.stateMutex.Unlock()
 					}
 				}
 				if err == nil {
 					err = syncDirectory(s.store.directory)
 				}
 			}
-			s.store.mutex.Unlock()
+			s.store.mailboxesMutex.Unlock()
 			if err == nil && refusal == nil {
 				err = s.store.createWithAncestors(target)
 			}
@@ -621,7 +621,7 @@ commands:
 				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
 				break
 			}
-			opened.mutex.Lock()
+			opened.stateMutex.Lock()
 			var unseen, deleted, size int64
 			for _, stored := range opened.state.Messages {
 				size += stored.Size
@@ -633,7 +633,7 @@ commands:
 				}
 			}
 			counts := map[string]int64{"MESSAGES": int64(len(opened.state.Messages)), "RECENT": 0, "UIDNEXT": int64(opened.state.NextUID), "UIDVALIDITY": int64(opened.state.UIDValidity), "UNSEEN": unseen, "DELETED": deleted, "SIZE": size}
-			opened.mutex.Unlock()
+			opened.stateMutex.Unlock()
 			var items []string
 			for _, item := range arguments[1].list {
 				count, known := counts[strings.ToUpper(item.text)]
@@ -662,7 +662,7 @@ commands:
 				answer("NO", "[NONEXISTENT] The server holds no mailbox of that name.")
 				break
 			}
-			opened.mutex.Lock()
+			opened.stateMutex.Lock()
 			opened.watchers[watcher] = true
 			flags := slices.Clone(systemFlags)
 			firstUnseen, anyUnseen := 0, false
@@ -678,7 +678,7 @@ commands:
 				}
 			}
 			nextUID = opened.state.NextUID
-			opened.mutex.Unlock()
+			opened.stateMutex.Unlock()
 			announced = nil
 			announce(flags)
 			untagged("%d EXISTS", len(view))
@@ -787,7 +787,7 @@ commands:
 				break
 			}
 			flagChanges := map[uint32][2][]string{}
-			selected.mutex.Lock()
+			selected.stateMutex.Lock()
 			var err error
 			someChanged, overLimit := false, false
 			for _, position := range named {
@@ -828,7 +828,7 @@ commands:
 			if someChanged {
 				err = selected.saveState()
 			}
-			selected.mutex.Unlock()
+			selected.stateMutex.Unlock()
 			trainByFlags(flagChanges)
 			switch {
 			case err != nil:
@@ -864,19 +864,19 @@ commands:
 			}
 			var paths []string
 			var copies []storedMessage
-			selected.mutex.Lock()
+			selected.stateMutex.Lock()
 			for _, position := range named {
 				if index, found := selected.find(view[position].uid); found {
 					stored := selected.state.Messages[index]
 					paths, copies = append(paths, selected.messagePath(stored.UID)), append(copies, stored)
 				}
 			}
-			selected.mutex.Unlock()
+			selected.stateMutex.Unlock()
 			// A copy is a second name of the message's file, which no writer changes.
 			var temporaryFileNames []string
 			var added []storedMessage
 			var sourceUIDs, targetUIDs []uint32
-			target.mutex.Lock()
+			target.stateMutex.Lock()
 			for index, source := range paths {
 				temporary := filepath.Join(target.directory, temporaryPrefix+rand.Text())
 				if os.Link(source, temporary) == nil {
@@ -888,7 +888,7 @@ commands:
 			if len(added) > 0 {
 				err = target.add(temporaryFileNames, added)
 			}
-			target.mutex.Unlock()
+			target.stateMutex.Unlock()
 			// A removal finds nothing where a rename has given the file its UID.
 			for _, temporary := range temporaryFileNames {
 				os.Remove(temporary)
@@ -987,13 +987,13 @@ commands:
 			var fetched []storedMessage
 			var paths []string
 			var present []int
-			selected.mutex.Lock()
+			selected.stateMutex.Lock()
 			for _, position := range named {
 				if index, found := selected.find(view[position].uid); found {
 					fetched, paths, present = append(fetched, selected.state.Messages[index]), append(paths, selected.messagePath(view[position].uid)), append(present, position)
 				}
 			}
-			selected.mutex.Unlock()
+			selected.stateMutex.Unlock()
 			var read []uint32
 			for index, stored := range fetched {
 				needsContent := slices.ContainsFunc(items, func(item fetchItem) bool {
@@ -1045,7 +1045,7 @@ commands:
 			var err error
 			if len(read) > 0 {
 				flagChanges := map[uint32][2][]string{}
-				selected.mutex.Lock()
+				selected.stateMutex.Lock()
 				for _, uid := range read {
 					if index, found := selected.find(uid); found {
 						stored := &selected.state.Messages[index]
@@ -1055,7 +1055,7 @@ commands:
 					}
 				}
 				err = selected.saveState()
-				selected.mutex.Unlock()
+				selected.stateMutex.Unlock()
 				trainByFlags(flagChanges)
 			}
 			if err != nil {
@@ -1081,7 +1081,7 @@ commands:
 			var searched []storedMessage
 			var inMailbox []bool
 			var paths []string
-			selected.mutex.Lock()
+			selected.stateMutex.Lock()
 			for _, viewed := range view {
 				index, found := selected.find(viewed.uid)
 				stored := storedMessage{UID: viewed.uid}
@@ -1090,7 +1090,7 @@ commands:
 				}
 				searched, inMailbox, paths = append(searched, stored), append(inMailbox, found), append(paths, selected.messagePath(viewed.uid))
 			}
-			selected.mutex.Unlock()
+			selected.stateMutex.Unlock()
 			matching := ""
 			for index, stored := range searched {
 				var root entity

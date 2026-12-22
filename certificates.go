@@ -52,7 +52,7 @@ type certificates struct {
 	dnsPort     string
 	now         func() time.Time
 
-	mutex              sync.Mutex
+	stateMutex         sync.Mutex
 	state              certificateState
 	key                *ecdsa.PrivateKey
 	servedCertificates map[string]*tls.Certificate
@@ -136,9 +136,9 @@ func (c *certificates) serve(names string, chain []byte) error {
 		return errors.New("The ACME server's certificate must hold the certificate key.")
 	}
 	certificate.Leaf = leaf
-	c.mutex.Lock()
+	c.stateMutex.Lock()
 	c.servedCertificates[names] = certificate
-	c.mutex.Unlock()
+	c.stateMutex.Unlock()
 	return nil
 }
 
@@ -146,8 +146,8 @@ func (c *certificates) serve(names string, chain []byte) error {
 // challenge's certificate, the names of the MTA-STS policy with their certificate, and every
 // other client with the host name's certificate, from the time on that the TLSA record allows.
 func (c *certificates) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
+	c.stateMutex.Lock()
+	defer c.stateMutex.Unlock()
 	found := c.servedCertificates[c.hostname]
 	switch {
 	case slices.Equal(hello.SupportedProtos, []string{tlsAlpnProtocol}):
@@ -180,9 +180,9 @@ func (c *certificates) place(ctx context.Context, name string) (zone, subname st
 // key serves, and makes it the RRset's one record once the key serves. It returns the time of its
 // next step, and whether a step remains, which holds until the record stands alone.
 func (c *certificates) publishTLSA(ctx context.Context) (time.Time, bool, error) {
-	c.mutex.Lock()
+	c.stateMutex.Lock()
 	servedFrom := c.state.KeyServedFrom
-	c.mutex.Unlock()
+	c.stateMutex.Unlock()
 	switch {
 	case c.tlsaAlone:
 		return time.Time{}, false, nil
@@ -226,10 +226,10 @@ func (c *certificates) publishTLSA(ctx context.Context) (time.Time, bool, error)
 			return time.Time{}, false, err
 		}
 		from := c.now().Add(time.Duration(wait) * time.Second)
-		c.mutex.Lock()
+		c.stateMutex.Lock()
 		c.state.KeyServedFrom = &from
 		err := saveJSON(c.path, c.state)
-		c.mutex.Unlock()
+		c.stateMutex.Unlock()
 		log.Printf("deSEC holds the TLSA record of the certificate key, and the key serves from %s on.", from.Format(time.RFC3339))
 		return from, true, err
 	}
@@ -260,13 +260,13 @@ func (c *certificates) present(ctx context.Context, name string, keyAuthorizatio
 		if err != nil {
 			return "", nil, err
 		}
-		c.mutex.Lock()
+		c.stateMutex.Lock()
 		c.challenges[name] = &tls.Certificate{Certificate: [][]byte{encoded}, PrivateKey: c.key}
-		c.mutex.Unlock()
+		c.stateMutex.Unlock()
 		return "tls-alpn-01", func() {
-			c.mutex.Lock()
+			c.stateMutex.Lock()
 			delete(c.challenges, name)
-			c.mutex.Unlock()
+			c.stateMutex.Unlock()
 		}, nil
 	}
 	zone, subname, err := c.place(ctx, "_acme-challenge."+name)
@@ -338,9 +338,9 @@ func (c *certificates) renewDue() time.Duration {
 	}
 	for _, names := range nameSets {
 		joined := strings.Join(names, ",")
-		c.mutex.Lock()
+		c.stateMutex.Lock()
 		held := c.servedCertificates[joined]
-		c.mutex.Unlock()
+		c.stateMutex.Unlock()
 		// renewal returns the time at which a third of the certificate's life remains.
 		renewal := func(leaf *x509.Certificate) time.Time {
 			return leaf.NotAfter.Add(-leaf.NotAfter.Sub(leaf.NotBefore) / 3)
@@ -360,10 +360,10 @@ func (c *certificates) renewDue() time.Duration {
 				err = c.serve(joined, chain)
 			}
 			if err == nil {
-				c.mutex.Lock()
+				c.stateMutex.Lock()
 				c.state.Chains[joined] = string(chain)
 				err = saveJSON(c.path, c.state)
-				c.mutex.Unlock()
+				c.stateMutex.Unlock()
 			}
 			if err != nil {
 				c.retryWait[joined] = min(max(2*c.retryWait[joined], time.Minute), 6*time.Hour)
@@ -373,9 +373,9 @@ func (c *certificates) renewDue() time.Duration {
 			} else {
 				delete(c.nextAttempt, joined)
 				delete(c.retryWait, joined)
-				c.mutex.Lock()
+				c.stateMutex.Lock()
 				due = renewal(c.servedCertificates[joined].Leaf)
-				c.mutex.Unlock()
+				c.stateMutex.Unlock()
 				log.Printf("The server holds a new certificate for %s, which it renews at %s.", joined, due.Format(time.RFC3339))
 			}
 		}

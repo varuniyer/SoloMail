@@ -226,8 +226,8 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 	}
 
 	// Each of the server's changes at deSEC is a write of RRsets under the server's token.
-	account.mutex.Lock()
-	defer account.mutex.Unlock()
+	account.stateMutex.Lock()
+	defer account.stateMutex.Unlock()
 	for _, change := range account.changes {
 		if change != "PATCH /api/v1/domains/example.org/rrsets/ under the server's token" {
 			t.Errorf("the server changed deSEC with %q", change)

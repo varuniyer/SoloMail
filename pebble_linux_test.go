@@ -41,15 +41,15 @@ func TestPebble(t *testing.T) {
 	// run starts the program and returns it with what it has written so far, which a failed test logs.
 	run := func(environment []string, program string, arguments ...string) (*exec.Cmd, func() string) {
 		t.Helper()
-		var mutex sync.Mutex
+		var outputMutex sync.Mutex
 		var output bytes.Buffer
 		reader, writer := io.Pipe()
 		go func() {
 			for chunk := make([]byte, 4096); ; {
 				length, err := reader.Read(chunk)
-				mutex.Lock()
+				outputMutex.Lock()
 				output.Write(chunk[:length])
-				mutex.Unlock()
+				outputMutex.Unlock()
 				if err != nil {
 					return
 				}
@@ -61,8 +61,8 @@ func TestPebble(t *testing.T) {
 			t.Fatal(err)
 		}
 		outputSoFar := func() string {
-			mutex.Lock()
-			defer mutex.Unlock()
+			outputMutex.Lock()
+			defer outputMutex.Unlock()
 			return output.String()
 		}
 		t.Cleanup(func() {
@@ -119,9 +119,9 @@ func TestPebble(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	account.mutex.Lock()
+	account.stateMutex.Lock()
 	account.changes = nil
-	account.mutex.Unlock()
+	account.stateMutex.Unlock()
 
 	// Pebble issues each certificate for 60 seconds, validates each order's names anew, and
 	// validates tls-alpn-01 on the port of solomail's MTA-STS listener.
@@ -348,8 +348,8 @@ func TestPebble(t *testing.T) {
 	servedByEach()
 
 	// Each of the server's changes at deSEC is a write of RRsets under the server's token.
-	account.mutex.Lock()
-	defer account.mutex.Unlock()
+	account.stateMutex.Lock()
+	defer account.stateMutex.Unlock()
 	for _, change := range account.changes {
 		if change != "PATCH /api/v1/domains/example.org/rrsets/ under the server's token" {
 			t.Errorf("the server changed deSEC with %q", change)

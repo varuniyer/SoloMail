@@ -23,7 +23,7 @@ import (
 // the account key with the standard library and keeps each certificate request. validate decides
 // a challenge from the name, the type, and the key authorization, and nil accepts each one.
 type fakeACME struct {
-	mutex        sync.Mutex
+	stateMutex   sync.Mutex
 	url          string
 	authority    *x509.Certificate
 	authorityKey *ecdsa.PrivateKey
@@ -70,8 +70,8 @@ func startACME(t *testing.T) (*fakeACME, *x509.CertPool) {
 }
 
 func (f *fakeACME) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	f.mutex.Lock()
-	defer f.mutex.Unlock()
+	f.stateMutex.Lock()
+	defer f.stateMutex.Unlock()
 	nonce := fmt.Sprintf("nonce-%d", len(f.nonces))
 	f.nonces[nonce] = true
 	writer.Header().Set("Replay-Nonce", nonce)

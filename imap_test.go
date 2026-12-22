@@ -781,8 +781,8 @@ func TestIMAPAppendStoresAMessage(t *testing.T) {
 		fmt.Sprintf(`* 3 FETCH (FLAGS () INTERNALDATE "04-Mar-2026 05:06:07 -0800" RFC822.SIZE %d %s`, len(testMessage), literal),
 		fmt.Sprintf(`* 4 FETCH (FLAGS () INTERNALDATE "14-Mar-2026 05:06:07 +0000" RFC822.SIZE %d %s`, len(testMessage), literal))
 	requireResponses(t, lines.sendAndRequireOK("FETCH 2,5 (FLAGS BODY.PEEK[])"), `* 2 FETCH (FLAGS (\Seen $Label) `+literal, "* 5 FETCH (FLAGS () "+literal)
-	inbox.mutex.Lock()
-	defer inbox.mutex.Unlock()
+	inbox.stateMutex.Lock()
+	defer inbox.stateMutex.Unlock()
 	if received := inbox.state.Messages[0].InternalDate; received.Before(before) || received.After(time.Now()) {
 		t.Errorf("the message without a date has the internal date %v", received)
 	}

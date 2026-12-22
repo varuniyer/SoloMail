@@ -52,12 +52,12 @@ func TestSpamFilterFilesEachDeliveryUnderItsVerdict(t *testing.T) {
 
 	// The filter learns spam's words and ham's from the minimum of messages, so a message of
 	// spam's words gets the verdict "spam", one of ham's "ham", and one of both "unsure".
-	filter.mutex.Lock()
+	filter.stateMutex.Lock()
 	for number := range minimumTrained {
 		filter.count(tokenize([]byte(spamLike(number)), serverName), "spam", true)
 		filter.count(tokenize([]byte(hamLike(number)), serverName), "ham", true)
 	}
-	filter.mutex.Unlock()
+	filter.stateMutex.Unlock()
 	var score float64
 	verdict := verdictOf(t, address, encryption, spamLike(1000), mailboxNamed(t, data, "Junk"), 1)
 	if _, err := fmt.Sscanf(verdict, "Solomail-Spam-Filter: spam score=%f", &score); err != nil || score < spamCutoff {
@@ -79,8 +79,8 @@ func TestSpamFilterLearnsFromIMAPAndFilesDeliveries(t *testing.T) {
 	inbox, junk := mailboxNamed(t, data, "INBOX"), mailboxNamed(t, data, "Junk")
 	requireUnits := func(spam, ham uint64) {
 		t.Helper()
-		filter.mutex.Lock()
-		defer filter.mutex.Unlock()
+		filter.stateMutex.Lock()
+		defer filter.stateMutex.Unlock()
 		if filter.state.Spam != spam || filter.state.Ham != ham {
 			t.Errorf("the filter holds %d units of spam and %d of ham in place of %d and %d", filter.state.Spam, filter.state.Ham, spam, ham)
 		}

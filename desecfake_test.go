@@ -28,7 +28,7 @@ type fakeToken struct {
 // ages the tokens, throttled counts the coming 429 answers, before runs ahead of each request,
 // changes lists each changing request with its token's name, and removed holds the deleted tokens.
 type fakeDesec struct {
-	mutex         sync.Mutex
+	stateMutex    sync.Mutex
 	tokens        []*fakeToken
 	zones         map[string][]desecRRset
 	now           func() time.Time
@@ -53,8 +53,8 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 	if a.before != nil {
 		a.before(request)
 	}
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
+	a.stateMutex.Lock()
+	defer a.stateMutex.Unlock()
 	answer := func(status int, value any) {
 		writer.Header().Set("Content-Type", "application/json")
 		writer.WriteHeader(status)

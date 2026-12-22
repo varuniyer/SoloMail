@@ -298,9 +298,9 @@ func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing
 		t.Fatal(err)
 	}
 	<-reached
-	account.mutex.Lock()
+	account.stateMutex.Lock()
 	run := account.tokens[len(account.tokens)-1]
-	account.mutex.Unlock()
+	account.stateMutex.Unlock()
 	if run.Name != runTokenName {
 		t.Fatalf("the newest token is %q", run.Name)
 	}
@@ -326,8 +326,8 @@ func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing
 	if err := command.Wait(); err == nil {
 		t.Error("the process succeeded after SIGINT")
 	}
-	account.mutex.Lock()
-	defer account.mutex.Unlock()
+	account.stateMutex.Lock()
+	defer account.stateMutex.Unlock()
 	if len(account.tokens) != 1 || len(account.removed) != 1 || account.removed[0] != run {
 		t.Errorf("tokens = %+v, removed = %+v", account.tokens, account.removed)
 	}

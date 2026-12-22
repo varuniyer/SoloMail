@@ -30,8 +30,8 @@ func writeMessages(t *testing.T, contents ...string) []string {
 // counts of spam and of ham for the token.
 func requireCounts(t *testing.T, filter *spamFilter, spam, ham uint64, token string, tokenSpam, tokenHam uint64) {
 	t.Helper()
-	filter.mutex.Lock()
-	defer filter.mutex.Unlock()
+	filter.stateMutex.Lock()
+	defer filter.stateMutex.Unlock()
 	if counts := filter.state.Tokens[token]; filter.state.Spam != spam || filter.state.Ham != ham || counts.Spam != tokenSpam || counts.Ham != tokenHam {
 		t.Errorf("the filter holds %d units of spam and %d of ham, and %q counts %d and %d", filter.state.Spam, filter.state.Ham, token, counts.Spam, counts.Ham)
 	}
@@ -266,8 +266,8 @@ func TestSpamFilterNumbersTheTrainingsOfOneCallInTheOrderOfTheirPaths(t *testing
 		trained[path] = "spam"
 	}
 	filter.train(trained)
-	filter.mutex.Lock()
-	defer filter.mutex.Unlock()
+	filter.stateMutex.Lock()
+	defer filter.stateMutex.Unlock()
 	for index, content := range contents {
 		key := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 		if got, want := filter.state.Messages[key].Training, uint64(index+1); got != want {
