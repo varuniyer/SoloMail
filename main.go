@@ -339,9 +339,9 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
 	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on")
 	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on")
-	behindTLSProxy := flag.Bool("behind-tls-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on loopback addresses alone")
+	tlsEndedByProxy := flag.Bool("tls-ended-by-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on loopback addresses alone")
 	imapConnections := flag.Int("imap-connections", 50, "number of IMAP clients to speak with at a time")
-	data := flag.String("data", "", "directory that holds the mailboxes and the queue")
+	dataDirectory := flag.String("data-directory", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
 	user := flag.String("user", "", "name of the one user")
@@ -353,7 +353,7 @@ func main() {
 	dkimSelector := flag.String("dkim-selector", "", "selector under which the domain publishes the DKIM key")
 	dkimKeyFile := flag.String("dkim-key", "", "file that holds the DKIM private key, RSA or Ed25519, as PKCS #8 in PEM")
 	certificateFile := flag.String("certificate", "", "file that holds the TLS certificate chain in PEM, for a server without -desec-token")
-	keyFile := flag.String("key", "", "file that holds the certificate's private key in PEM")
+	certificateKeyFile := flag.String("certificate-key", "", "file that holds the certificate's private key in PEM")
 	desecTokenFile := flag.String("desec-token", "", "file that holds the secret of the server's deSEC token, with which the server obtains its certificate through ACME")
 	desecAPI := flag.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
 	acmeDirectory := flag.String("acme-directory", "https://acme-v02.api.letsencrypt.org/directory", "URL of the ACME server's directory")
@@ -368,36 +368,36 @@ func main() {
 	mtaSTSDomains := flag.String("mta-sts-domains", "", "domains whose \"mta-sts\" names the certificate of -mta-sts-tls-listen holds, separated by commas")
 	mtaSTSPolicy := mtaSTSFlags(flag.CommandLine)
 	flag.Parse()
-	if *data == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" {
+	if *dataDirectory == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if (*certificateFile == "") != (*keyFile == "") || (*desecTokenFile == "") == (*certificateFile == "") {
-		log.Fatal("solomail takes either -desec-token or both -certificate and -key.")
+	if (*certificateFile == "") != (*certificateKeyFile == "") || (*desecTokenFile == "") == (*certificateFile == "") {
+		log.Fatal("solomail takes either -desec-token or both -certificate and -certificate-key.")
 	}
 	if (*mtaSTSTLSListen == "") != (*mtaSTSDomains == "") || *mtaSTSTLSListen != "" && *desecTokenFile == "" {
 		log.Fatal("solomail takes -mta-sts-tls-listen and -mta-sts-domains together, and only with -desec-token.")
 	}
-	if *behindTLSProxy {
+	if *tlsEndedByProxy {
 		for _, address := range []string{*submissionListen, *imapListen} {
 			host, _, err := net.SplitHostPort(address)
 			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-				log.Fatalf("With -behind-tls-proxy, solomail serves submission and IMAP on loopback addresses alone, unlike %s.", address)
+				log.Fatalf("With -tls-ended-by-proxy, solomail serves submission and IMAP on loopback addresses alone, unlike %s.", address)
 			}
 		}
 	}
-	opened, err := openStore(*data)
+	opened, err := openStore(*dataDirectory)
 	if err != nil {
 		log.Fatal(err)
 	}
 	receiving := &backend{hostname: *hostname, store: opened, recipients: map[string]bool{}, resolver: net.DefaultResolver,
 		blocklists: strings.FieldsFunc(*blocklists, listSeparator)}
 	if *filtering {
-		receiving.filter = openSpamFilter(filepath.Join(*data, spamFilterName), *hostname)
+		receiving.filter = openSpamFilter(filepath.Join(*dataDirectory, spamFilterName), *hostname)
 	}
 	encryption := &tls.Config{}
 	if *desecTokenFile == "" {
-		certificate, err := tls.LoadX509KeyPair(*certificateFile, *keyFile)
+		certificate, err := tls.LoadX509KeyPair(*certificateFile, *certificateKeyFile)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func main() {
 		for _, domain := range strings.FieldsFunc(*mtaSTSDomains, listSeparator) {
 			mtaSTSNames = append(mtaSTSNames, "mta-sts."+strings.ToLower(domain))
 		}
-		obtained, err := openCertificates(filepath.Join(*data, certificatesName), *hostname, mtaSTSNames, desec{*desecAPI, strings.TrimSpace(string(desecToken)), httpsClient(nil)}, *acmeDirectory)
+		obtained, err := openCertificates(filepath.Join(*dataDirectory, certificatesName), *hostname, mtaSTSNames, desec{*desecAPI, strings.TrimSpace(string(desecToken)), httpsClient(nil)}, *acmeDirectory)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -461,7 +461,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	queue, err := openQueue(filepath.Join(*data, queueName), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n"), timeout: *timeout}, *hostname, receiving.store)
+	queue, err := openQueue(filepath.Join(*dataDirectory, queueName), relay{address: *relayAddress, user: *relayUser, password: strings.TrimRight(string(relayPassword), "\r\n"), timeout: *timeout}, *hostname, receiving.store)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func main() {
 	}
 	// Submission and IMAP speak TLS from the first byte, unless a proxy ends it.
 	listenForUser := func(address string) (net.Listener, error) {
-		if *behindTLSProxy {
+		if *tlsEndedByProxy {
 			return net.Listen("tcp", address)
 		}
 		return tls.Listen("tcp", address, encryption)
@@ -492,7 +492,7 @@ func main() {
 	}
 	serving := server{hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
 	submissionServing := serving
-	submissionServing.account, submissionServing.behindTLSProxy, submissionServing.newSession = &account, *behindTLSProxy, submitting.newSession
+	submissionServing.account, submissionServing.tlsEndedByProxy, submissionServing.newSession = &account, *tlsEndedByProxy, submitting.newSession
 	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
 	imapListener, err := listenForUser(*imapListen)
 	if err != nil {

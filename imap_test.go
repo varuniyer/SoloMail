@@ -1154,8 +1154,8 @@ func TestIMAPAnswersWhatImaptestFound(t *testing.T) {
 	expect(t, lines.command("LOGOUT"), "* BYE The server closes the connection.", "OK The session has ended.")
 }
 
-// Behind a proxy that ends TLS, a connection arrives in plain text.
-func TestIMAPBehindATLSProxyGreetsInPlainText(t *testing.T) {
+// With TLS ended by a proxy, a connection arrives in plain text.
+func TestIMAPWithTLSEndedByAProxyGreetsInPlainText(t *testing.T) {
 	serving, _, _ := startIMAP(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

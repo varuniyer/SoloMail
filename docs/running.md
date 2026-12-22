@@ -2,13 +2,13 @@
 
 ```
 solomail hash > password-hash
-solomail -data /var/lib/solomail -hostname mail.example.org -recipients 'me@example.org, example.net' \
-    -certificate certificate.pem -key key.pem -user me -password-hash password-hash \
+solomail -data-directory /var/lib/solomail -hostname mail.example.org -recipients 'me@example.org, example.net' \
+    -certificate certificate.pem -certificate-key key.pem -user me -password-hash password-hash \
     -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem \
     -relay smtp.example.net:465 -relay-user me@example.org -relay-password relay-password
 ```
 
-The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it. `-desec-token` in place of `-certificate` and `-key` makes solomail obtain its certificate itself (see [Certificates](certificates.md)).
+The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl genpkey` writes it. `-desec-token` in place of `-certificate` and `-certificate-key` makes solomail obtain its certificate itself (see [Certificates](certificates.md)).
 
 `solomail hash` prompts on standard error, reads a password from the terminal with the echo off, as `solomail dns` reads its token (see [DNS records](dns-records.md)), and prints the password's hash. It stops with an error when its standard input is something other than a terminal, and a signal turns the echo on again. The standard library's `crypto/pbkdf2` derives the hash with PBKDF2-HMAC-SHA-256 from a random salt of 16 bytes. It runs 600,000 iterations, the count of [OWASP's Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). The printed line names the algorithm, the count, the salt, and the derived key. Each login derives the key again and compares the two keys in constant time. solomail serves SMTP on `127.0.0.1:2525`, which `-listen` changes, and submission on `127.0.0.1:4650`, which `-submission-listen` changes. These flags set its limits and checks:
 
@@ -17,7 +17,7 @@ The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl gen
 - `-blocklists` names DNS blocklist zones, separated by commas or spaces, and starts empty.
 - `-spam-filter=false` turns the spam filter off (see [Spam filter](spam-filter.md)).
 - `-imap-listen` sets the address of the IMAP listener, and starts at `127.0.0.1:9930`.
-- `-behind-tls-proxy` serves submission and IMAP without TLS, for a proxy on the same machine that ends TLS under a name of its own, such as `tailscale serve --tls-terminated-tcp`. Both addresses must then be loopback IP addresses, or solomail stops at its start. Port 25 keeps STARTTLS with solomail's certificate.
+- `-tls-ended-by-proxy` serves submission and IMAP without TLS, for a proxy on the same machine that ends TLS under a name of its own, such as `tailscale serve --tls-terminated-tcp`. Both addresses must then be loopback IP addresses, or solomail stops at its start. Port 25 keeps STARTTLS with solomail's certificate.
 - `-imap-connections` sets the number of IMAP clients at a time, and starts at 50.
 - `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.
 - `-message-timeout` sets the wait for a whole message after DATA, and starts at 30 minutes.

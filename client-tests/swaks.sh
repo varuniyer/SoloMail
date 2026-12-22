@@ -7,11 +7,11 @@ solomail=$(realpath "$1")
 source "$(dirname "$0")/serve.sh"
 # The relay is an solomail whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-user-password"
-serve relay-user -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -imap-listen 127.0.0.1:9932 -data "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
+serve relay-user -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -imap-listen 127.0.0.1:9932 -data-directory "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
     -relay localhost:1 -relay-user unused -relay-password "$work/relay-user-password" -dkim-domain example.net
 echo 'a password of the test' > "$work/me-password"
 # SSL_CERT_FILE names the roots that Go trusts, so the server verifies the relay against the test's certificate.
-SSL_CERT_FILE="$work/certificate.pem" serve me -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
+SSL_CERT_FILE="$work/certificate.pem" serve me -listen 127.0.0.1:2526 -submission-listen 127.0.0.1:4651 -data-directory "$work/data" -hostname mail.example.org -recipients 'me@example.org, example.net' \
     -relay localhost:4652 -relay-user relay-user -relay-password "$work/relay-user-password" -dkim-domain example.org
 # The hash's prefix names its algorithm and its iteration count.
 test "$(cut -d '$' -f 1-3 "$work/me-password-hash")" = '$pbkdf2-sha256$i=600000'

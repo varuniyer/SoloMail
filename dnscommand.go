@@ -35,7 +35,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	spf := flags.String("spf", "", "SPF record of each domain, which begins with v=spf1")
 	dkimSelector := flags.String("dkim-selector", "", "selector under which each domain publishes the DKIM key")
 	dkimPublicKeyFile := flags.String("dkim-public-key", "", "file that holds the DKIM public key in PEM")
-	ca := flags.String("ca", "letsencrypt.org", "domain name that names the certificate authority in a CAA record")
+	certificateAuthorityDomain := flags.String("certificate-authority-domain", "letsencrypt.org", "domain name that names the certificate authority in a CAA record")
 	mtaSTSPolicy := mtaSTSFlags(flags)
 	api := flags.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
 	if err := flags.Parse(arguments); err != nil {
@@ -89,7 +89,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	}
 
 	// records gives the records of each RRset that the command writes, under the RRset's name and type.
-	records := map[[2]string][]string{{*hostname, "CAA"}: {`0 issue "` + *ca + `; validationmethods=dns-01"`}}
+	records := map[[2]string][]string{{*hostname, "CAA"}: {`0 issue "` + *certificateAuthorityDomain + `; validationmethods=dns-01"`}}
 	domainNames := strings.FieldsFunc(*domains, listSeparator)
 	for _, domain := range domainNames {
 		records[[2]string{domain, "MX"}] = []string{"10 " + *hostname + "."}
@@ -98,7 +98,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		records[[2]string{"_mta-sts." + domain, "TXT"}] = []string{txtRecord("v=STSv1; id=" + mtaSTSID(policy))}
 		records[[2]string{"mta-sts." + domain, "A"}] = addressRecords["A"]
 		records[[2]string{"mta-sts." + domain, "AAAA"}] = addressRecords["AAAA"]
-		records[[2]string{"mta-sts." + domain, "CAA"}] = []string{`0 issue "` + *ca + `; validationmethods=http-01,tls-alpn-01"`}
+		records[[2]string{"mta-sts." + domain, "CAA"}] = []string{`0 issue "` + *certificateAuthorityDomain + `; validationmethods=http-01,tls-alpn-01"`}
 	}
 
 	secret, err := readSecret(ctx, terminal, "deSEC token that may manage tokens: ")

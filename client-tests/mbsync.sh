@@ -8,7 +8,7 @@ source "$(dirname "$0")/serve.sh"
 port=9931
 printf 'a-password-of-the-test' > "$work/me-password"
 # The relay is a closed port, because the test submits no message.
-serve me -listen 127.0.0.1:2528 -submission-listen 127.0.0.1:4653 -imap-listen "127.0.0.1:$port" -data "$work/data" -hostname mail.example.org -recipients me@example.org \
+serve me -listen 127.0.0.1:2528 -submission-listen 127.0.0.1:4653 -imap-listen "127.0.0.1:$port" -data-directory "$work/data" -hostname mail.example.org -recipients me@example.org \
     -relay localhost:1 -relay-user unused -relay-password "$work/me-password" -dkim-domain example.org
 await "$port"
 # synchronize takes the name of the tree that mbsync synchronizes with the server.

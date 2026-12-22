@@ -25,8 +25,8 @@ openssl genpkey -algorithm ed25519 -out dkim-key.pem
 
 ```
 echo unused > relay-password
-./solomail -data data -hostname mail.example.org -recipients me@example.org \
-    -certificate certificate.pem -key key.pem -user me -password-hash password-hash \
+./solomail -data-directory data -hostname mail.example.org -recipients me@example.org \
+    -certificate certificate.pem -certificate-key key.pem -user me -password-hash password-hash \
     -dkim-domain example.org -dkim-selector selector -dkim-key dkim-key.pem \
     -relay smtp.example.net:465 -relay-user me@example.org -relay-password relay-password
 ```

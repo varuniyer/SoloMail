@@ -25,17 +25,17 @@ const commandsBetweenMessages = 50
 
 // A server serves SMTP on one listener. STARTTLS starts the encryption, AUTH logs in the account
 // of a listener that has one, and each connection gets a session once TLS covers it, or at once
-// behind a proxy that ended its TLS.
+// for a proxy that ended its TLS.
 type server struct {
-	hostname       string
-	messageBytes   int64
-	recipientLimit int
-	timeout        time.Duration
-	messageTimeout time.Duration
-	encryption     *tls.Config
-	account        *account
-	behindTLSProxy bool
-	newSession     func(*serverConnection) session
+	hostname        string
+	messageBytes    int64
+	recipientLimit  int
+	timeout         time.Duration
+	messageTimeout  time.Duration
+	encryption      *tls.Config
+	account         *account
+	tlsEndedByProxy bool
+	newSession      func(*serverConnection) session
 }
 
 // A serverConnection is what a session knows of its client: the peer's address, the name that the
@@ -114,7 +114,7 @@ func (s *server) serveConnection(socket net.Conn) {
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && !handshake(encrypted) {
 		return
 	}
-	if s.behindTLSProxy {
+	if s.tlsEndedByProxy {
 		active = s.newSession(connection)
 	}
 	// readLine returns the client's next line without its CRLF, or false after its reply to a line

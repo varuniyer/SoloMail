@@ -80,7 +80,7 @@ func storedName(name string) (string, bool) {
 }
 
 // An imapServer serves IMAP4rev1 (RFC 3501) for the account's mailboxes on a listener that speaks
-// TLS from the first byte, or behind a proxy that ends TLS. timeout bounds the wait for a command before the login, for the rest of
+// TLS from the first byte, or for a proxy that ends TLS. timeout bounds the wait for a command before the login, for the rest of
 // a command, and for a write. idleTimeout bounds the wait for a command after the login.
 type imapServer struct {
 	account        *account

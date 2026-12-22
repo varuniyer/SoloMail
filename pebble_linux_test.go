@@ -157,7 +157,7 @@ func TestPebble(t *testing.T) {
 	connection.Close()
 	data := filepath.Join(work, "data")
 	serve := func() (*exec.Cmd, func() string) {
-		return run([]string{"SSL_CERT_FILE=" + trusted}, filepath.Join(files, "solomail"), "-data", data, "-hostname", "mail.example.org", "-recipients", "me@example.org",
+		return run([]string{"SSL_CERT_FILE=" + trusted}, filepath.Join(files, "solomail"), "-data-directory", data, "-hostname", "mail.example.org", "-recipients", "me@example.org",
 			"-user", "me", "-password-hash", filepath.Join(files, "password-hash"), "-relay", "localhost:1", "-relay-user", "unused", "-relay-password", write("relay-password", []byte("unused")),
 			"-dkim-domain", "example.org", "-dkim-selector", "selector", "-dkim-key", filepath.Join(files, "dkim-key.pem"),
 			"-listen", "127.0.0.1:2525", "-submission-listen", "127.0.0.1:4650", "-imap-listen", "127.0.0.1:9930", "-mta-sts-tls-listen", "127.0.0.1:5001", "-mta-sts-domains", "example.org,example.net",

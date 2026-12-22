@@ -425,8 +425,8 @@ func TestPasswordHash(t *testing.T) {
 	}
 }
 
-// Behind a proxy that ends TLS, a connection arrives in plain text and takes a login at once.
-func TestSubmissionBehindATLSProxyTakesALoginInPlainText(t *testing.T) {
+// With TLS ended by a proxy, a connection arrives in plain text and takes a login at once.
+func TestSubmissionWithTLSEndedByAProxyTakesALoginInPlainText(t *testing.T) {
 	passwordHash, err := hashPassword(testPassword, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -449,7 +449,7 @@ func TestSubmissionBehindATLSProxyTakesALoginInPlainText(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account, behindTLSProxy: true,
+	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account, tlsEndedByProxy: true,
 		newSession: (&submission{recipients: map[string]bool{"me@example.org": true}, signer: dkimSigner{"example.org", "selector", key}, queue: queued}).newSession}).serve(listener)
 	connection, err := client.Dial(listener.Addr().String())
 	if err != nil {
