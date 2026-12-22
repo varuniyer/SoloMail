@@ -4,7 +4,7 @@
 # gains each reach the server's data directory and the other tree.
 set -euo pipefail
 solomail=$(realpath "$1")
-source "$(dirname "$0")/serve.sh"
+source "$(dirname "$0")/start-servers.sh"
 port=9931
 printf 'a-password-of-the-test' > "$work/me-password"
 # The relay is a closed port, because the test submits no message.

@@ -7,7 +7,7 @@ solomail=$(realpath "$1")
 apt-get update --quiet > /dev/null
 DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet --no-install-recommends ca-certificates git build-essential automake autoconf libtool pkg-config gettext bison flex \
     libssl-dev zlib1g-dev python3 wget openssl > /dev/null
-source "$(dirname "$0")/serve.sh"
+source "$(dirname "$0")/start-servers.sh"
 port=9931
 printf 'a-password-of-the-test' > "$work/me-password"
 # The relay is a closed port, because the test submits no message.

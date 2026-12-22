@@ -4,7 +4,7 @@
 # and unless a second solomail, the first one's relay, takes the message that swaks submits with a login.
 set -euo pipefail
 solomail=$(realpath "$1")
-source "$(dirname "$0")/serve.sh"
+source "$(dirname "$0")/start-servers.sh"
 # The relay is an solomail whose own relay is a closed port, so each message that it takes stays in its queue.
 echo 'a password of the relay' > "$work/relay-user-password"
 serve relay-user -listen 127.0.0.1:2527 -submission-listen 127.0.0.1:4652 -imap-listen 127.0.0.1:9932 -data-directory "$work/relay-data" -hostname relay.example.net -recipients me@example.org \
