@@ -20,7 +20,7 @@ const typedPassword = "a typed password"
 // pseudo-terminal, and returns the process, the person's side, and what the process prints.
 func startHashProcess(t *testing.T) (command *exec.Cmd, person *os.File, printed *bytes.Buffer) {
 	terminal, person := openTerminal(t)
-	if !echoes(t, person) {
+	if !terminalEchoes(t, person) {
 		t.Fatal("a new pseudo-terminal has its echo off")
 	}
 	command, printed = exec.Command(os.Args[0], "hash"), new(bytes.Buffer)
@@ -48,7 +48,7 @@ func TestHashCommandHashesAPasswordTypedWithTheEchoOff(t *testing.T) {
 	if err != nil || hashed.iterations != 600_000 || !hashed.authenticates("me", typedPassword) || hashed.authenticates("me", typedPassword+"\n") {
 		t.Fatalf("the command printed %q, which reads with %v", printed, err)
 	}
-	if !echoes(t, person) {
+	if !terminalEchoes(t, person) {
 		t.Error("the echo stayed off after the command")
 	}
 	// The person's side holds what the terminal showed, which TIOCINQ counts.
@@ -75,7 +75,7 @@ func TestHashCommandTurnsTheEchoOnAgainOnASignal(t *testing.T) {
 			if err := command.Wait(); err == nil || printed.Len() > 0 {
 				t.Errorf("the command ended with %v and printed %q", err, printed)
 			}
-			if !echoes(t, person) {
+			if !terminalEchoes(t, person) {
 				t.Error("the echo stayed off after the signal")
 			}
 		})

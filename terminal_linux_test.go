@@ -34,8 +34,8 @@ func openTerminal(t *testing.T) (terminal, person *os.File) {
 	return terminal, person
 }
 
-// echoes tells whether the pseudo-terminal echoes what the person's side types.
-func echoes(t *testing.T, person *os.File) bool {
+// terminalEchoes tells whether the pseudo-terminal echoes what the person's side types.
+func terminalEchoes(t *testing.T, person *os.File) bool {
 	var settings syscall.Termios
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, person.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&settings))); errno != 0 {
 		t.Fatal(errno)
@@ -45,7 +45,7 @@ func echoes(t *testing.T, person *os.File) bool {
 
 // awaitSilence returns once the pseudo-terminal's echo is off.
 func awaitSilence(t *testing.T, person *os.File) {
-	for deadline := time.Now().Add(5 * time.Second); echoes(t, person); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); terminalEchoes(t, person); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the echo stayed on")
 		}
@@ -70,7 +70,7 @@ func TestReadSecretTurnsTheEchoOffForTheRead(t *testing.T) {
 	if got := <-read; got.line != "a secret of the test" || got.err != nil {
 		t.Errorf("readSecret = %q, %v", got.line, got.err)
 	}
-	if !echoes(t, person) {
+	if !terminalEchoes(t, person) {
 		t.Error("the echo stayed off after the read")
 	}
 
@@ -85,7 +85,7 @@ func TestReadSecretTurnsTheEchoOffForTheRead(t *testing.T) {
 	if got := <-read; got.err != context.Canceled {
 		t.Errorf("readSecret = %q, %v under a canceled context", got.line, got.err)
 	}
-	if !echoes(t, person) {
+	if !terminalEchoes(t, person) {
 		t.Error("the echo stayed off after the context ended")
 	}
 }

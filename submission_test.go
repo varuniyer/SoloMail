@@ -253,7 +253,7 @@ func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
 	if !found {
 		t.Fatalf("the message begins with %q", received)
 	}
-	if stamped, err := time.Parse(time.RFC1123Z, date); err != nil || stamped.Before(before) || stamped.After(time.Now()) {
+	if parsedDate, err := time.Parse(time.RFC1123Z, date); err != nil || parsedDate.Before(before) || parsedDate.After(time.Now()) {
 		t.Errorf("the Received header carries the date %q, %v", date, err)
 	}
 }

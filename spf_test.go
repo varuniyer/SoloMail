@@ -135,42 +135,42 @@ func TestSPFSuiteOfRFC7208(t *testing.T) {
 }
 
 // pick returns one of the choices, each with the same probability.
-func pick[choice any](random *rand.Rand, choices ...choice) choice {
-	return choices[random.IntN(len(choices))]
+func pick[choice any](randomSource *rand.Rand, choices ...choice) choice {
+	return choices[randomSource.IntN(len(choices))]
 }
 
 func TestSPFAgreesWithAnotherImplementationOnGeneratedRecords(t *testing.T) {
-	random := rand.New(rand.NewPCG(1, 2))
+	randomSource := rand.New(rand.NewPCG(1, 2))
 
-	name := func() string { return "d" + strconv.Itoa(random.IntN(8)) + ".example" }
-	address4 := func() string { return "192.0.2." + strconv.Itoa(random.IntN(4)) }
-	address6 := func() string { return "2001:db8::" + strconv.Itoa(random.IntN(4)) }
+	name := func() string { return "d" + strconv.Itoa(randomSource.IntN(8)) + ".example" }
+	address4 := func() string { return "192.0.2." + strconv.Itoa(randomSource.IntN(4)) }
+	address6 := func() string { return "2001:db8::" + strconv.Itoa(randomSource.IntN(4)) }
 	results := map[string]int{}
 	for range 20000 {
 		zone := zoneResolver{}
 		for index := range 6 {
 			domain := "d" + strconv.Itoa(index) + ".example"
 			record := "v=spf1"
-			for range random.IntN(5) {
-				record += " " + pick(random, "", "", "+", "-", "~", "?") + pick(random,
-					"all", "a", "mx", "a:"+name(), "mx:"+name(), "a/"+strconv.Itoa(24+random.IntN(9)), "a:"+name()+"//"+strconv.Itoa(120+random.IntN(9)),
-					"ip4:"+address4()+pick(random, "", "/30", "/31"), "ip6:"+address6()+pick(random, "", "/126", "/127"), "include:"+name(), "exists:"+name(), "exists:%{ir}.%{v}.%{l}.%{o}."+name())
+			for range randomSource.IntN(5) {
+				record += " " + pick(randomSource, "", "", "+", "-", "~", "?") + pick(randomSource,
+					"all", "a", "mx", "a:"+name(), "mx:"+name(), "a/"+strconv.Itoa(24+randomSource.IntN(9)), "a:"+name()+"//"+strconv.Itoa(120+randomSource.IntN(9)),
+					"ip4:"+address4()+pick(randomSource, "", "/30", "/31"), "ip6:"+address6()+pick(randomSource, "", "/126", "/127"), "include:"+name(), "exists:"+name(), "exists:%{ir}.%{v}.%{l}.%{o}."+name())
 			}
-			record += pick(random, "", "", " redirect="+name(), " unknown=%{d}")
-			for range random.IntN(3) {
-				zone[domain] = append(zone[domain], pick(random, zoneRecord{Type: "A", Text: address4()}, zoneRecord{Type: "AAAA", Text: address6()}))
+			record += pick(randomSource, "", "", " redirect="+name(), " unknown=%{d}")
+			for range randomSource.IntN(3) {
+				zone[domain] = append(zone[domain], pick(randomSource, zoneRecord{Type: "A", Text: address4()}, zoneRecord{Type: "AAAA", Text: address6()}))
 			}
-			if random.IntN(3) == 0 {
+			if randomSource.IntN(3) == 0 {
 				zone[domain] = append(zone[domain], zoneRecord{Type: "MX", Text: name()})
 			}
-			if random.IntN(8) > 0 {
+			if randomSource.IntN(8) > 0 {
 				zone[domain] = append(zone[domain], zoneRecord{Type: "TXT", Text: record})
 			}
-			if random.IntN(20) == 0 {
+			if randomSource.IntN(20) == 0 {
 				zone[domain] = []zoneRecord{{Type: "TIMEOUT"}}
 			}
 		}
-		peer := net.ParseIP(pick(random, address4(), "::ffff:"+address4(), address6()))
+		peer := net.ParseIP(pick(randomSource, address4(), "::ffff:"+address4(), address6()))
 		sender := "someone@d0.example"
 		result := checkSender(zone, peer, "d1.example", sender)
 		results[result]++

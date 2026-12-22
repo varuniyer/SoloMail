@@ -346,8 +346,8 @@ func TestDNSCommandTurnsTheEchoOnAgainOnASignal(t *testing.T) {
 	if err := command.Wait(); err == nil {
 		t.Error("the process succeeded after SIGTERM")
 	}
-	if !echoes(t, person) || len(account.changes) != 0 {
-		t.Errorf("the echo is on: %v, changes = %v", echoes(t, person), account.changes)
+	if !terminalEchoes(t, person) || len(account.changes) != 0 {
+		t.Errorf("the echo is on: %v, changes = %v", terminalEchoes(t, person), account.changes)
 	}
 }
 

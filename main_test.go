@@ -36,13 +36,13 @@ const (
 )
 
 // A fakeResolver answers a TXT lookup from its records and an address lookup from its addresses,
-// reports a temporary failure for each name in failing, answers a name in hanging only when the
+// reports a temporary failure for each name in failing, answers a name in unansweredNames only when the
 // lookup's context ends, and finds nothing in every other lookup.
 type fakeResolver struct {
-	records   map[string][]string
-	addresses map[string][]net.IPAddr
-	failing   map[string]bool
-	hanging   map[string]bool
+	records         map[string][]string
+	addresses       map[string][]net.IPAddr
+	failing         map[string]bool
+	unansweredNames map[string]bool
 }
 
 func (f fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
@@ -61,7 +61,7 @@ func (fakeResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) 
 }
 
 func (f fakeResolver) LookupIPAddr(lookups context.Context, name string) ([]net.IPAddr, error) {
-	if f.hanging[name] {
+	if f.unansweredNames[name] {
 		<-lookups.Done()
 		return nil, lookups.Err()
 	}
@@ -350,8 +350,8 @@ func TestReceivedHeaderDescribesTheConnection(t *testing.T) {
 	}
 	received := prepended(t, opened, storedUIDs(t, opened)[0], message)[2]
 	date, found := strings.CutPrefix(received, fmt.Sprintf("Received: from client?1?.example (%s) by %s with ESMTPS (TLS 1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256); ", dialed.LocalAddr(), serverName))
-	stamped, err := time.Parse(time.RFC1123Z, date)
-	if !found || err != nil || stamped.Before(before) || stamped.After(time.Now()) {
+	parsedDate, err := time.Parse(time.RFC1123Z, date)
+	if !found || err != nil || parsedDate.Before(before) || parsedDate.After(time.Now()) {
 		t.Errorf("the message begins with %q, %v", received, err)
 	}
 }
@@ -616,8 +616,8 @@ func TestBlocklisted(t *testing.T) {
 			"4.0.0.127.first.example": {{IP: net.IPv4(127, 255, 255, 254)}},
 			"8.0.0.127.first.example": {{IP: net.IPv4(192, 0, 2, 1)}},
 		},
-		failing: map[string]bool{"6.0.0.127.first.example": true},
-		hanging: map[string]bool{"7.0.0.127.first.example": true},
+		failing:         map[string]bool{"6.0.0.127.first.example": true},
+		unansweredNames: map[string]bool{"7.0.0.127.first.example": true},
 	}
 	for _, looked := range []struct {
 		peer   string

@@ -151,22 +151,22 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 	rsaKey, rsaRecord := rsaSigningKey(t, 2048)
 	resolver := fakeResolver{records: map[string][]string{"ed._domainkey.example.org": {edRecord}, "rsa._domainkey.example.org": {rsaRecord}}}
 	lookupTXT := func(name string) ([]string, error) { return resolver.LookupTXT(context.Background(), name) }
-	random := rand.New(rand.NewPCG(3, 4))
-	space := func() string { return pick(random, "", " ", "  ", "\t", " \t ", "\r\n ", " \r\n\t") }
+	randomSource := rand.New(rand.NewPCG(3, 4))
+	space := func() string { return pick(randomSource, "", " ", "  ", "\t", " \t ", "\r\n ", " \r\n\t") }
 	results := map[string]int{}
 	for index := range 3000 {
 		message := "From:" + space() + "someone@example.org" + space() + "\r\n"
-		for range random.IntN(5) {
-			message += pick(random, "Subject", "SUBJECT", "To", "X-Other", "Cc") + pick(random, "", " ") + ":" + space() + "a" + space() + "value" + pick(random, "", " ", "\t") + "\r\n"
+		for range randomSource.IntN(5) {
+			message += pick(randomSource, "Subject", "SUBJECT", "To", "X-Other", "Cc") + pick(randomSource, "", " ") + ":" + space() + "a" + space() + "value" + pick(randomSource, "", " ", "\t") + "\r\n"
 		}
 		message += "\r\n"
-		for range random.IntN(5) {
-			message += pick(random, "", " ", "A line.", "A  line with\tspaces. ", ".", "\t") + "\r\n"
+		for range randomSource.IntN(5) {
+			message += pick(randomSource, "", " ", "A line.", "A  line with\tspaces. ", ".", "\t") + "\r\n"
 		}
-		message += pick(random, "", "", "The last line lacks its line break.")
+		message += pick(randomSource, "", "", "The last line lacks its line break.")
 
 		canonicalization := func() dkim.Canonicalization {
-			return pick(random, dkim.CanonicalizationSimple, dkim.CanonicalizationRelaxed)
+			return pick(randomSource, dkim.CanonicalizationSimple, dkim.CanonicalizationRelaxed)
 		}
 		selector, key := "ed", edKey
 		if index%20 == 0 {
@@ -184,14 +184,14 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 		}
 		for signer, signedMessage := range map[string]string{"go-msgauth": signedByGoMsgauth.String(), "solomail": signatureField + message} {
 			header, body, _ := strings.Cut(signedMessage, "\r\n\r\n")
-			change := pick(random, "none", "none", "body text", "body spaces", "body blank lines", "header spaces", "header name", "header value", "field above", "field below", "signature spaces", "signature domain")
+			change := pick(randomSource, "none", "none", "body text", "body spaces", "body blank lines", "header spaces", "header name", "header value", "field above", "field below", "signature spaces", "signature domain")
 			switch change {
 			case "body text":
 				body += "more"
 			case "body spaces":
 				body = strings.ReplaceAll(body, " ", "  ")
 			case "body blank lines":
-				body += pick(random, "\r\n", "\r\n\r\n")
+				body += pick(randomSource, "\r\n", "\r\n\r\n")
 			case "header spaces":
 				header = strings.Replace(header, "someone@example.org", " someone@example.org\t", 1)
 			case "header name":
@@ -199,9 +199,9 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 			case "header value":
 				header = strings.Replace(header, "someone@", "another@", 1)
 			case "field above":
-				header = pick(random, "Subject", "From", "X-New") + ": added\r\n" + header
+				header = pick(randomSource, "Subject", "From", "X-New") + ": added\r\n" + header
 			case "field below":
-				header += "\r\n" + pick(random, "Subject", "From", "X-New") + ": added"
+				header += "\r\n" + pick(randomSource, "Subject", "From", "X-New") + ": added"
 			case "signature spaces":
 				header = strings.Replace(header, "; d=example.org", ";\r\n\td = example.org ", 1)
 			case "signature domain":

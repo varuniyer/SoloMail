@@ -999,22 +999,22 @@ func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
 		group.Go(func() {
 			lines := loggedIn(t, address, encryption)
 			lines.sendAndRequireOK("SELECT " + []string{"INBOX", "Trash"}[worker%2])
-			random := rand.New(rand.NewPCG(uint64(worker), 1))
+			randomSource := rand.New(rand.NewPCG(uint64(worker), 1))
 			for range 60 {
 				// A sequence number may be past the view by now, and the server then answers BAD.
-				switch random.IntN(9) {
+				switch randomSource.IntN(9) {
 				case 0:
 					lines.appendMessage("INBOX", `\Seen`, testMessage)
 				case 1:
-					lines.command(fmt.Sprintf(`STORE %d +FLAGS (\Deleted)`, 1+random.IntN(4)))
+					lines.command(fmt.Sprintf(`STORE %d +FLAGS (\Deleted)`, 1+randomSource.IntN(4)))
 				case 2:
 					lines.sendAndRequireOK("EXPUNGE")
 				case 3:
 					lines.sendAndRequireOK("UID FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (Subject)])")
 				case 4:
-					lines.sendAndRequireOK(fmt.Sprintf("UID COPY %d Trash", 1+random.IntN(40)))
+					lines.sendAndRequireOK(fmt.Sprintf("UID COPY %d Trash", 1+randomSource.IntN(40)))
 				case 5:
-					lines.sendAndRequireOK(fmt.Sprintf("UID MOVE %d INBOX", 1+random.IntN(40)))
+					lines.sendAndRequireOK(fmt.Sprintf("UID MOVE %d INBOX", 1+randomSource.IntN(40)))
 				case 6:
 					lines.sendAndRequireOK("UID SEARCH TEXT line UNDELETED")
 				case 7:

@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// exchange sends the line and returns the text of the one reply, which must carry the code.
-func exchange(t *testing.T, text *textproto.Conn, line string, code int) string {
+// sendLineExpectingCode sends the line and returns the text of the one reply, which must carry the code.
+func sendLineExpectingCode(t *testing.T, text *textproto.Conn, line string, code int) string {
 	t.Helper()
 	if err := text.PrintfLine("%s", line); err != nil {
 		t.Fatal(err)
@@ -49,9 +49,9 @@ func encryptedText(t *testing.T, address string, encryption *tls.Config) *textpr
 	if _, _, err := text.ReadResponse(220); err != nil {
 		t.Fatal(err)
 	}
-	exchange(t, text, "STARTTLS", 220)
+	sendLineExpectingCode(t, text, "STARTTLS", 220)
 	text = textproto.NewConn(tls.Client(dialed, encryption))
-	exchange(t, text, "EHLO client.example", 250)
+	sendLineExpectingCode(t, text, "EHLO client.example", 250)
 	return text
 }
 
@@ -67,9 +67,9 @@ func TestOnlyCRLFDotCRLFEndsAMessage(t *testing.T) {
 	address, data, encryption := start(t, fakeResolver{})
 	opened := mailboxNamed(t, data, "INBOX")
 	text := encryptedText(t, address, encryption)
-	exchange(t, text, "MAIL FROM:<sender@example.com>", 250)
-	exchange(t, text, "RCPT TO:<me@example.org>", 250)
-	exchange(t, text, "DATA", 354)
+	sendLineExpectingCode(t, text, "MAIL FROM:<sender@example.com>", 250)
+	sendLineExpectingCode(t, text, "RCPT TO:<me@example.org>", 250)
+	sendLineExpectingCode(t, text, "DATA", 354)
 	header := "From: someone@example.com\r\nSubject: line ends\r\n\r\n"
 	// Each line of the first list is a line as the client writes it, and the line of the second
 	// list at the same place is what the mailbox must hold for it.
@@ -95,7 +95,7 @@ func TestOnlyCRLFDotCRLFEndsAMessage(t *testing.T) {
 func TestCommandAfterSTARTTLSInOnePacketGetsNoReply(t *testing.T) {
 	address, _, _ := start(t, fakeResolver{})
 	text := plainText(t, address)
-	exchange(t, text, "EHLO client.example", 250)
+	sendLineExpectingCode(t, text, "EHLO client.example", 250)
 	if _, err := text.W.WriteString("STARTTLS\r\nEHLO injected.example\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -111,8 +111,8 @@ func TestCommandAfterSTARTTLSInOnePacketGetsNoReply(t *testing.T) {
 func TestCommandLineMustBeShortAndEndWithCRLF(t *testing.T) {
 	address, _, _ := start(t, fakeResolver{})
 	text := plainText(t, address)
-	exchange(t, text, "NOOP "+strings.Repeat("a", lineBytes-len("NOOP \r\n")), 250)
-	exchange(t, text, "NOOP "+strings.Repeat("a", lineBytes-len("NOOP \r\n")+1), 500)
+	sendLineExpectingCode(t, text, "NOOP "+strings.Repeat("a", lineBytes-len("NOOP \r\n")), 250)
+	sendLineExpectingCode(t, text, "NOOP "+strings.Repeat("a", lineBytes-len("NOOP \r\n")+1), 500)
 	closed(t, text)
 	for _, line := range []string{"NOOP\n", "NO\rOP\r\n", "NOOP\x00\r\n", "NOOP\r\r\n"} {
 		text := plainText(t, address)
@@ -134,31 +134,31 @@ func TestConnectionEndsAfterTooManyCommands(t *testing.T) {
 	text := encryptedText(t, address, encryption)
 	// STARTTLS and the EHLO after it are the connection's first two commands.
 	for range commandsBetweenMessages + recipientLimit - 2 {
-		exchange(t, text, "NOOP", 250)
+		sendLineExpectingCode(t, text, "NOOP", 250)
 	}
-	exchange(t, text, "NOOP", 421)
+	sendLineExpectingCode(t, text, "NOOP", 421)
 	closed(t, text)
 
 	text = encryptedText(t, address, encryption)
 	for range 3 {
 		for range commandsBetweenMessages + recipientLimit - 5 {
-			exchange(t, text, "NOOP", 250)
+			sendLineExpectingCode(t, text, "NOOP", 250)
 		}
-		exchange(t, text, "MAIL FROM:<sender@example.com>", 250)
-		exchange(t, text, "RCPT TO:<me@example.org>", 250)
-		exchange(t, text, "DATA", 354)
-		exchange(t, text, "From: someone@example.com\r\n\r\n.", 250)
-		exchange(t, text, "NOOP", 250)
-		exchange(t, text, "NOOP", 250)
+		sendLineExpectingCode(t, text, "MAIL FROM:<sender@example.com>", 250)
+		sendLineExpectingCode(t, text, "RCPT TO:<me@example.org>", 250)
+		sendLineExpectingCode(t, text, "DATA", 354)
+		sendLineExpectingCode(t, text, "From: someone@example.com\r\n\r\n.", 250)
+		sendLineExpectingCode(t, text, "NOOP", 250)
+		sendLineExpectingCode(t, text, "NOOP", 250)
 	}
 }
 
 func TestSlowMessageEndsTheConnection(t *testing.T) {
 	address, data, encryption := start(t, fakeResolver{})
 	text := encryptedText(t, address, encryption)
-	exchange(t, text, "MAIL FROM:<sender@example.com>", 250)
-	exchange(t, text, "RCPT TO:<me@example.org>", 250)
-	exchange(t, text, "DATA", 354)
+	sendLineExpectingCode(t, text, "MAIL FROM:<sender@example.com>", 250)
+	sendLineExpectingCode(t, text, "RCPT TO:<me@example.org>", 250)
+	sendLineExpectingCode(t, text, "DATA", 354)
 	began := time.Now()
 	// Each write comes inside the timeout of one command, and the writes together outlast the message timeout.
 	go func() {
@@ -219,7 +219,7 @@ func TestMailAndRcptSyntax(t *testing.T) {
 		{"HELO client.example", 250},
 		{"QUIT", 221},
 	} {
-		exchange(t, text, command.line, command.code)
+		sendLineExpectingCode(t, text, command.line, command.code)
 	}
 	closed(t, text)
 }
@@ -228,7 +228,7 @@ func TestPipelinedCommandsGetTheirRepliesInOrder(t *testing.T) {
 	address, data, encryption := start(t, fakeResolver{})
 	opened := mailboxNamed(t, data, "INBOX")
 	text := encryptedText(t, address, encryption)
-	if extensions := exchange(t, text, "EHLO client.example", 250); !strings.Contains(extensions+"\n", "\nPIPELINING\n") {
+	if extensions := sendLineExpectingCode(t, text, "EHLO client.example", 250); !strings.Contains(extensions+"\n", "\nPIPELINING\n") {
 		t.Errorf("the server offers %q", extensions)
 	}
 	message := "From: someone@example.com\r\nSubject: pipelined\r\n\r\n"
@@ -243,7 +243,7 @@ func TestPipelinedCommandsGetTheirRepliesInOrder(t *testing.T) {
 			t.Errorf("a pipelined command got %v in place of %d", err, code)
 		}
 	}
-	exchange(t, text, message+".\r\nRSET\r\nNOOP\r\nQUIT", 250)
+	sendLineExpectingCode(t, text, message+".\r\nRSET\r\nNOOP\r\nQUIT", 250)
 	for _, code := range []int{250, 250, 221} {
 		if _, _, err := text.ReadResponse(code); err != nil {
 			t.Errorf("a pipelined command got %v in place of %d", err, code)
@@ -273,11 +273,11 @@ func TestAuthTakesItsResponseOnALineOfItsOwn(t *testing.T) {
 		if _, _, err := text.ReadResponse(220); err != nil {
 			t.Fatal(err)
 		}
-		if extensions := exchange(t, text, "EHLO client.example", 250); !strings.Contains(extensions+"\n", "\nAUTH PLAIN\n") {
+		if extensions := sendLineExpectingCode(t, text, "EHLO client.example", 250); !strings.Contains(extensions+"\n", "\nAUTH PLAIN\n") {
 			t.Errorf("the listener offers %q", extensions)
 		}
 		for index, line := range attempt.lines {
-			exchange(t, text, line, attempt.codes[index])
+			sendLineExpectingCode(t, text, line, attempt.codes[index])
 		}
 	}
 }
@@ -293,8 +293,8 @@ func TestSubmissionRefusesABareLineBreak(t *testing.T) {
 	if _, _, err := text.ReadResponse(220); err != nil {
 		t.Fatal(err)
 	}
-	exchange(t, text, "EHLO client.example", 250)
-	exchange(t, text, "AUTH PLAIN "+base64.StdEncoding.EncodeToString([]byte("\x00"+testUser+"\x00"+testPassword)), 235)
+	sendLineExpectingCode(t, text, "EHLO client.example", 250)
+	sendLineExpectingCode(t, text, "AUTH PLAIN "+base64.StdEncoding.EncodeToString([]byte("\x00"+testUser+"\x00"+testPassword)), 235)
 	for body, code := range map[string]int{
 		"A line of text.\r\n":                     250,
 		"A line\nof text.\r\n":                    550,
@@ -302,10 +302,10 @@ func TestSubmissionRefusesABareLineBreak(t *testing.T) {
 		"A line of text.\r\r\n":                   550,
 		"A line of text.\n.\nRCPT TO:<a@b.c>\r\n": 550,
 	} {
-		exchange(t, text, "MAIL FROM:<me@example.org>", 250)
-		exchange(t, text, "RCPT TO:<someone@example.com>", 250)
-		exchange(t, text, "DATA", 354)
-		exchange(t, text, "From: me@example.org\r\n\r\n"+body+".", code)
+		sendLineExpectingCode(t, text, "MAIL FROM:<me@example.org>", 250)
+		sendLineExpectingCode(t, text, "RCPT TO:<someone@example.com>", 250)
+		sendLineExpectingCode(t, text, "DATA", 354)
+		sendLineExpectingCode(t, text, "From: me@example.org\r\n\r\n"+body+".", code)
 	}
 	if names := fileNames(t, served.queue.directory); len(names) != 2 {
 		t.Errorf("the queue holds %v", names)

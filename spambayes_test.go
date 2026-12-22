@@ -35,12 +35,12 @@ func TestSpamBayes(t *testing.T) {
 		Counts [][4]uint64  `json:"counts"`
 		Tables []countTable `json:"tables"`
 	}
-	random := rand.New(rand.NewPCG(3, 4))
+	randomSource := rand.New(rand.NewPCG(3, 4))
 
 	// The chi-squares reach from zero past the 1,490 at which the exponential underflows, and the
 	// degrees are each even number up to the 300 of 150 tokens.
 	for degrees := 2.0; degrees <= 300; degrees += 2 {
-		for _, chiSquare := range []float64{0, 1e-9, 0.5, degrees / 2, degrees, 2 * degrees, 700, 1400, 1500, 3000, random.Float64() * 2 * degrees} {
+		for _, chiSquare := range []float64{0, 1e-9, 0.5, degrees / 2, degrees, 2 * degrees, 700, 1400, 1500, 3000, randomSource.Float64() * 2 * degrees} {
 			inputs.Tails = append(inputs.Tails, [2]float64{chiSquare, degrees})
 		}
 	}
@@ -59,25 +59,25 @@ func TestSpamBayes(t *testing.T) {
 		}
 	}
 	for range 2000 {
-		spam, ham := 1+random.Uint64N(100_000), 1+random.Uint64N(100_000)
-		inputs.Counts = append(inputs.Counts, [4]uint64{random.Uint64N(spam + 1), 1 + random.Uint64N(ham), spam, ham})
+		spam, ham := 1+randomSource.Uint64N(100_000), 1+randomSource.Uint64N(100_000)
+		inputs.Counts = append(inputs.Counts, [4]uint64{randomSource.Uint64N(spam + 1), 1 + randomSource.Uint64N(ham), spam, ham})
 	}
 
 	// Each table gives 2,000 tokens generated counts. A token of spam alone and one of ham alone
 	// stand at one distance where their counts are equal, so a table holds tokens of one of the
 	// two alone. A message holds up to 1,000 of the tokens and a token outside of the table.
 	for number := range uint64(24) {
-		table := countTable{Spam: 1 + random.Uint64N(3000), Ham: 1 + random.Uint64N(3000), Tokens: map[string][2]uint64{}}
+		table := countTable{Spam: 1 + randomSource.Uint64N(3000), Ham: 1 + randomSource.Uint64N(3000), Tokens: map[string][2]uint64{}}
 		for token := range 2000 {
 			// A token of few messages is common, and the fourth power makes a small count likely.
 			table.Tokens[fmt.Sprint("token", token)] = [2]uint64{
-				max(uint64(math.Pow(random.Float64(), 4)*float64(table.Spam+1)), number%2),
-				max(uint64(math.Pow(random.Float64(), 4)*float64(table.Ham+1)), 1-number%2),
+				max(uint64(math.Pow(randomSource.Float64(), 4)*float64(table.Spam+1)), number%2),
+				max(uint64(math.Pow(randomSource.Float64(), 4)*float64(table.Ham+1)), 1-number%2),
 			}
 		}
 		for _, size := range []int{0, 1, 2, 10, 50, 149, 150, 151, 152, 200, 300, 400, 600, 800, 1000} {
 			message := []string{"unknown"}
-			for _, token := range random.Perm(2000)[:size] {
+			for _, token := range randomSource.Perm(2000)[:size] {
 				message = append(message, fmt.Sprint("token", token))
 			}
 			table.Messages = append(table.Messages, message)
