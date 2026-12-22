@@ -56,8 +56,8 @@ type reply struct {
 	text string
 }
 
-func (r *reply) Error() string {
-	return fmt.Sprintf("SMTP error %d: %s", r.code, r.text)
+func (refusal *reply) Error() string {
+	return fmt.Sprintf("SMTP error %d: %s", refusal.code, refusal.text)
 }
 
 // A timedConnection gives each read and each write its timeout.
@@ -66,14 +66,14 @@ type timedConnection struct {
 	timeout time.Duration
 }
 
-func (c timedConnection) Read(buffer []byte) (int, error) {
-	c.SetDeadline(time.Now().Add(c.timeout))
-	return c.Conn.Read(buffer)
+func (connection timedConnection) Read(buffer []byte) (int, error) {
+	connection.SetDeadline(time.Now().Add(connection.timeout))
+	return connection.Conn.Read(buffer)
 }
 
-func (c timedConnection) Write(buffer []byte) (int, error) {
-	c.SetDeadline(time.Now().Add(c.timeout))
-	return c.Conn.Write(buffer)
+func (connection timedConnection) Write(buffer []byte) (int, error) {
+	connection.SetDeadline(time.Now().Add(connection.timeout))
+	return connection.Conn.Write(buffer)
 }
 
 // A queue holds each submitted message in its directory as a message file and an envelope file of
@@ -114,7 +114,7 @@ func openQueue(directory string, relay relay, hostname string, store *store) (*q
 // offer hands the message to the relay for the envelope's recipients over TLS that verifies the
 // relay's certificate for its host name, and returns the error that each recipient met, which is
 // nil for a recipient whose copy the relay took. Only a reply to MAIL, RCPT, or DATA becomes a reply.
-func (q *queue) offer(queued envelope, messagePath string) map[string]error {
+func (deliveryQueue *queue) offer(queued envelope, messagePath string) map[string]error {
 	outcomes := map[string]error{}
 	record := func(recipients []string, err error) map[string]error {
 		// The text leaves out the enhanced status code (RFC 3463) that begins each line of a reply.
@@ -127,28 +127,28 @@ func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 		}
 		return outcomes
 	}
-	host, _, err := net.SplitHostPort(q.relay.address)
+	host, _, err := net.SplitHostPort(deliveryQueue.relay.address)
 	if err != nil {
 		return record(queued.Recipients, err)
 	}
-	dialed, err := net.DialTimeout("tcp", q.relay.address, q.relay.timeout)
+	dialed, err := net.DialTimeout("tcp", deliveryQueue.relay.address, deliveryQueue.relay.timeout)
 	if err != nil {
 		return record(queued.Recipients, err)
 	}
 	defer dialed.Close()
 	// net/smtp sends a login only over a *tls.Conn, and the handshake here has verified the relay before it.
-	encrypted := tls.Client(timedConnection{dialed, q.relay.timeout}, &tls.Config{RootCAs: q.relay.roots, ServerName: host})
+	encrypted := tls.Client(timedConnection{dialed, deliveryQueue.relay.timeout}, &tls.Config{RootCAs: deliveryQueue.relay.roots, ServerName: host})
 	if err := encrypted.Handshake(); err != nil {
 		return record(queued.Recipients, err)
 	}
 	connection, err := client.NewClient(encrypted, host)
 	if err == nil {
-		err = connection.Hello(q.hostname)
+		err = connection.Hello(deliveryQueue.hostname)
 	}
 	if err != nil {
 		return record(queued.Recipients, fmt.Errorf("The relay refused the greeting: %v", err))
 	}
-	if err := connection.Auth(client.PlainAuth("", q.relay.user, q.relay.password, host)); err != nil {
+	if err := connection.Auth(client.PlainAuth("", deliveryQueue.relay.user, deliveryQueue.relay.password, host)); err != nil {
 		return record(queued.Recipients, fmt.Errorf("The relay refused the login: %v", err))
 	}
 	if err := connection.Mail(queued.Sender); err != nil {
@@ -184,26 +184,26 @@ func (q *queue) offer(queued envelope, messagePath string) map[string]error {
 // sendDue offers the relay each queued message whose attempt is due, and returns the time until
 // the earliest later attempt when a message still waits. docs/relay.md gives the order
 // of its writes, which keeps every message across a process that stops between two of them.
-func (q *queue) sendDue() (time.Duration, bool) {
-	entries, err := os.ReadDir(q.directory)
+func (deliveryQueue *queue) sendDue() (time.Duration, bool) {
+	entries, err := os.ReadDir(deliveryQueue.directory)
 	if err != nil {
 		log.Print(err)
 		return firstRetry, true
 	}
 	for _, entry := range entries {
 		name, isEnvelope := strings.CutSuffix(entry.Name(), ".envelope")
-		if due, scheduled := q.nextAttempt[name]; !isEnvelope || scheduled && due.After(q.now()) {
+		if due, scheduled := deliveryQueue.nextAttempt[name]; !isEnvelope || scheduled && due.After(deliveryQueue.now()) {
 			continue
 		}
-		path := filepath.Join(q.directory, name)
+		path := filepath.Join(deliveryQueue.directory, name)
 		var queued envelope
 		encoded, err := os.ReadFile(path + ".envelope")
 		if err == nil {
 			err = json.Unmarshal(encoded, &queued)
 		}
 		if err == nil && len(queued.Recipients) > 0 {
-			outcomes := q.offer(queued, path+".message")
-			age := q.now().Sub(queued.Queued)
+			outcomes := deliveryQueue.offer(queued, path+".message")
+			age := deliveryQueue.now().Sub(queued.Queued)
 			var waiting []string
 			for _, recipient := range queued.Recipients {
 				var refusal *reply
@@ -222,41 +222,41 @@ func (q *queue) sendDue() (time.Duration, bool) {
 				queued.Recipients = waiting
 				err = saveJSON(path+".envelope", queued)
 			}
-			q.nextAttempt[name] = q.now().Add(min(max(age, firstRetry), 4*time.Hour, lifetime-age))
+			deliveryQueue.nextAttempt[name] = deliveryQueue.now().Add(min(max(age, firstRetry), 4*time.Hour, lifetime-age))
 		}
 		if err == nil && len(queued.Recipients) == 0 {
 			if len(queued.Failed) > 0 {
-				err = q.deliverNotice(name, queued)
+				err = deliveryQueue.deliverNotice(name, queued)
 			}
 			if err == nil {
 				err = os.Remove(path + ".envelope")
 			}
 			if err == nil {
-				err = syncDirectory(q.directory)
+				err = syncDirectory(deliveryQueue.directory)
 			}
 			if err == nil {
 				err = os.Remove(path + ".message")
-				delete(q.nextAttempt, name)
+				delete(deliveryQueue.nextAttempt, name)
 			}
 		}
 		if err != nil {
 			log.Print(err)
-			q.nextAttempt[name] = q.now().Add(firstRetry)
+			deliveryQueue.nextAttempt[name] = deliveryQueue.now().Add(firstRetry)
 		}
 	}
 	earliest, waits := time.Time{}, false
-	for _, due := range q.nextAttempt {
+	for _, due := range deliveryQueue.nextAttempt {
 		if !waits || due.Before(earliest) {
 			earliest, waits = due, true
 		}
 	}
-	return earliest.Sub(q.now()), waits
+	return earliest.Sub(deliveryQueue.now()), waits
 }
 
 // deliverNotice delivers a notice to INBOX that names each recipient that the queued message failed to
 // reach, with the sentence about its failure, above the message's header.
-func (q *queue) deliverNotice(name string, queued envelope) error {
-	content, err := os.ReadFile(filepath.Join(q.directory, name+".message"))
+func (deliveryQueue *queue) deliverNotice(name string, queued envelope) error {
+	content, err := os.ReadFile(filepath.Join(deliveryQueue.directory, name+".message"))
 	if err != nil {
 		return err
 	}
@@ -264,11 +264,11 @@ func (q *queue) deliverNotice(name string, queued envelope) error {
 	notice := fmt.Sprintf("Return-Path: <>\r\nFrom: Mail Delivery System <MAILER-DAEMON@%s>\r\nTo: <%s>\r\nSubject: A message that you sent failed to reach a recipient\r\n"+
 		"Date: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
 		"solomail has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",
-		q.hostname, queued.Sender, q.now().Format(time.RFC1123Z), name, q.hostname)
+		deliveryQueue.hostname, queued.Sender, deliveryQueue.now().Format(time.RFC1123Z), name, deliveryQueue.hostname)
 	for _, failed := range queued.Failed {
 		notice += failed.Recipient + "\r\n" + strings.NewReplacer("\r", " ", "\n", " ").Replace(failed.Sentence) + "\r\n\r\n"
 	}
-	inbox, err := q.store.mailbox("INBOX")
+	inbox, err := deliveryQueue.store.mailbox("INBOX")
 	if err != nil {
 		return err
 	}

@@ -73,26 +73,26 @@ func path(argument, keyword string) (address string, parameters []string, wellFo
 	return address, strings.Fields(afterAddress), closed && (afterAddress == "" || afterAddress[0] == ' ')
 }
 
-func (s *server) serve(listener net.Listener) error {
+func (smtpService *server) serve(listener net.Listener) error {
 	for {
 		socket, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go s.serveConnection(socket)
+		go smtpService.serveConnection(socket)
 	}
 }
 
 // serveConnection speaks SMTP with one client until either side ends the connection. It reads one
 // command after the other from the bytes that have arrived and writes the replies in the same
 // order, at the latest when it has read every byte, which is what PIPELINING asks for (RFC 2920).
-func (s *server) serveConnection(socket net.Conn) {
+func (smtpService *server) serveConnection(socket net.Conn) {
 	defer func() { socket.Close() }()
 	connection := &serverConnection{peer: socket.RemoteAddr().(*net.TCPAddr)}
 	reader, writer := bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(socket)
 	var active session
 	flush := func() bool {
-		socket.SetWriteDeadline(time.Now().Add(s.timeout))
+		socket.SetWriteDeadline(time.Now().Add(smtpService.timeout))
 		return writer.Flush() == nil
 	}
 	defer flush()
@@ -102,25 +102,25 @@ func (s *server) serveConnection(socket net.Conn) {
 	// handshake finishes the TLS handshake and makes a reader of the TLS stream, so each command after
 	// the handshake comes from inside TLS (RFC 3207 section 6).
 	handshake := func(encrypted *tls.Conn) bool {
-		encrypted.SetDeadline(time.Now().Add(s.timeout))
+		encrypted.SetDeadline(time.Now().Add(smtpService.timeout))
 		if err := encrypted.Handshake(); err != nil {
 			return false
 		}
 		socket, connection.tlsState, connection.helo = encrypted, encrypted.ConnectionState(), ""
 		reader, writer = bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(socket)
-		active = s.newSession(connection)
+		active = smtpService.newSession(connection)
 		return true
 	}
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && !handshake(encrypted) {
 		return
 	}
-	if s.tlsEndedByProxy {
-		active = s.newSession(connection)
+	if smtpService.tlsEndedByProxy {
+		active = smtpService.newSession(connection)
 	}
 	// readLine returns the client's next line without its CRLF, or false after its reply to a line
 	// that the timeout or lineBytes cuts short or that holds a NUL or a CR or LF outside of its CRLF.
 	readLine := func() (string, bool) {
-		socket.SetReadDeadline(time.Now().Add(s.timeout))
+		socket.SetReadDeadline(time.Now().Add(smtpService.timeout))
 		line, err := reader.ReadSlice('\n')
 		switch {
 		case errors.Is(err, os.ErrDeadlineExceeded):
@@ -150,13 +150,13 @@ func (s *server) serveConnection(socket net.Conn) {
 		answer(code, text)
 		return refusal == nil
 	}
-	answer(220, s.hostname+" ESMTP")
+	answer(220, smtpService.hostname+" ESMTP")
 	for reader.Buffered() > 0 || flush() {
 		line, complete := readLine()
 		if !complete {
 			return
 		}
-		if commands++; commands > commandsBetweenMessages+s.recipientLimit {
+		if commands++; commands > commandsBetweenMessages+smtpService.recipientLimit {
 			answer(421, "4.7.0 The connection sent too many commands without an accepted message.")
 			return
 		}
@@ -169,12 +169,12 @@ func (s *server) serveConnection(socket net.Conn) {
 			}
 			connection.helo = argument
 			reset()
-			lines := []string{s.hostname}
+			lines := []string{smtpService.hostname}
 			if verb == "EHLO" {
-				lines = append(lines, "PIPELINING", "SIZE "+strconv.FormatInt(s.messageBytes, 10), "8BITMIME", "ENHANCEDSTATUSCODES")
+				lines = append(lines, "PIPELINING", "SIZE "+strconv.FormatInt(smtpService.messageBytes, 10), "8BITMIME", "ENHANCEDSTATUSCODES")
 				if active == nil {
 					lines = append(lines, "STARTTLS")
-				} else if s.account != nil {
+				} else if smtpService.account != nil {
 					lines = append(lines, "AUTH PLAIN")
 				}
 			}
@@ -191,14 +191,14 @@ func (s *server) serveConnection(socket net.Conn) {
 				return
 			default:
 				answer(220, "2.0.0 The server is ready to start TLS.")
-				if !flush() || !handshake(tls.Server(socket, s.encryption)) {
+				if !flush() || !handshake(tls.Server(socket, smtpService.encryption)) {
 					return
 				}
 			}
 		case "AUTH":
 			mechanism, response, responded := strings.Cut(argument, " ")
 			switch {
-			case s.account == nil || active == nil:
+			case smtpService.account == nil || active == nil:
 				answer(502, "5.5.1 The submission listener alone takes AUTH.")
 			case connection.authenticated || mailed:
 				answer(503, "5.5.1 AUTH comes once and before MAIL.")
@@ -224,7 +224,7 @@ func (s *server) serveConnection(socket net.Conn) {
 				switch {
 				case err != nil || len(login) != 3:
 					answer(501, "5.5.2 The response must be the PLAIN mechanism's message in base64.")
-				case login[0] != "" && login[0] != login[1] || !s.account.authenticates(login[1], login[2]):
+				case login[0] != "" && login[0] != login[1] || !smtpService.account.authenticates(login[1], login[2]):
 					answer(535, "5.7.8 The login failed.")
 				default:
 					connection.authenticated = true
@@ -238,7 +238,7 @@ func (s *server) serveConnection(socket net.Conn) {
 				name, value, _ := strings.Cut(strings.ToUpper(parameter), "=")
 				size, err := strconv.ParseInt(value, 10, 64)
 				switch {
-				case name == "SIZE" && err == nil && size <= s.messageBytes, name == "BODY" && (value == "7BIT" || value == "8BITMIME"), name == "AUTH" && s.account != nil:
+				case name == "SIZE" && err == nil && size <= smtpService.messageBytes, name == "BODY" && (value == "7BIT" || value == "8BITMIME"), name == "AUTH" && smtpService.account != nil:
 				case name == "SIZE" && err == nil:
 					refusal = tooLarge
 				default:
@@ -264,7 +264,7 @@ func (s *server) serveConnection(socket net.Conn) {
 				answer(503, "5.5.1 RCPT follows an accepted MAIL.")
 			case !wellFormed || len(parameters) > 0 || !mailboxSyntax.MatchString(recipient) && !strings.EqualFold(recipient, "postmaster"):
 				answer(501, "5.1.3 RCPT must read TO:<address> with an address that this server can read and no parameter.")
-			case recipients == s.recipientLimit:
+			case recipients == smtpService.recipientLimit:
 				answer(452, "4.5.3 The message has as many recipients as this server takes for one message.")
 			case answerOrRefuse(active.rcpt(recipient), 250, "2.1.5 The server takes the recipient."):
 				recipients++
@@ -278,7 +278,7 @@ func (s *server) serveConnection(socket net.Conn) {
 			if !flush() {
 				return
 			}
-			socket.SetReadDeadline(time.Now().Add(s.messageTimeout))
+			socket.SetReadDeadline(time.Now().Add(smtpService.messageTimeout))
 			var content []byte
 			size := int64(0)
 			// begun holds the bytes of a line's start while they can still become the line ".\r\n", and
@@ -299,12 +299,12 @@ func (s *server) serveConnection(socket net.Conn) {
 				// A dot that begins any other line is the one that the client put before the line's own
 				// first dot (RFC 5321 section 4.5.2), so it stays out of the message.
 				kept := strings.TrimPrefix(begun, ".") + string(octet)
-				if size += int64(len(kept)); size <= s.messageBytes {
+				if size += int64(len(kept)); size <= smtpService.messageBytes {
 					content = append(content, kept...)
 				}
 				begun, lastKept = "", (lastKept + kept)[len(kept):]
 			}
-			if size > s.messageBytes {
+			if size > smtpService.messageBytes {
 				answer(tooLarge.code, tooLarge.text)
 			} else if answerOrRefuse(active.data(content), 250, "2.0.0 The disk holds the message.") {
 				commands = 0

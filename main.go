@@ -78,10 +78,10 @@ type backend struct {
 
 // The server asks for a session once TLS covers a connection, so the blocklists answer once for
 // each connection that can send mail.
-func (b *backend) newSession(connection *serverConnection) session {
+func (mailBackend *backend) newSession(connection *serverConnection) session {
 	lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
 	defer cancel()
-	return &deliverySession{backend: b, connection: connection, blocklisted: blocklisted(lookups, b.resolver, b.blocklists, connection.peer.IP)}
+	return &deliverySession{backend: mailBackend, connection: connection, blocklisted: blocklisted(lookups, mailBackend.resolver, mailBackend.blocklists, connection.peer.IP)}
 }
 
 // A deliverySession's deliveredTo holds one Delivered-To header line for each recipient that it
@@ -95,11 +95,11 @@ type deliverySession struct {
 	blocklisted bool
 }
 
-func (s *deliverySession) mail(sender string) *reply {
-	if s.blocklisted {
+func (receivingSession *deliverySession) mail(sender string) *reply {
+	if receivingSession.blocklisted {
 		return &reply{550, "5.7.1 A DNS blocklist that this server consults lists your address."}
 	}
-	s.sender = sender
+	receivingSession.sender = sender
 	return nil
 }
 
@@ -110,11 +110,11 @@ func accepted(recipients map[string]bool, address string) bool {
 	return recipients[address] || recipients[address[strings.LastIndex(address, "@")+1:]]
 }
 
-func (s *deliverySession) rcpt(recipient string) *reply {
-	if !accepted(s.recipients, recipient) {
+func (receivingSession *deliverySession) rcpt(recipient string) *reply {
+	if !accepted(receivingSession.recipients, recipient) {
 		return &reply{550, "5.1.1 This server holds mail only for the addresses and domains it accepts."}
 	}
-	s.deliveredTo += "Delivered-To: " + recipient + "\r\n"
+	receivingSession.deliveredTo += "Delivered-To: " + recipient + "\r\n"
 	return nil
 }
 
@@ -183,19 +183,19 @@ var fromRefusal = &reply{550, "5.7.1 The message must carry exactly one From hea
 // data answers after a mailbox holds the message under its Return-Path, Delivered-To, Received, and
 // Authentication-Results headers. The last reports the SPF, DKIM, and DMARC results, and the SPF
 // check covers the MAIL FROM domain, or the HELO name under an empty MAIL FROM.
-func (s *deliverySession) data(content []byte) *reply {
+func (receivingSession *deliverySession) data(content []byte) *reply {
 	lookups, cancel := context.WithTimeout(context.Background(), lookupTime)
 	defer cancel()
-	lookupTXT := func(name string) ([]string, error) { return s.resolver.LookupTXT(lookups, name) }
-	helo := hostCharacters(s.connection.helo)
-	spfDomain := s.connection.helo
+	lookupTXT := func(name string) ([]string, error) { return receivingSession.resolver.LookupTXT(lookups, name) }
+	helo := hostCharacters(receivingSession.connection.helo)
+	spfDomain := receivingSession.connection.helo
 	spfProperty := authenticationProperty{"smtp.helo", helo}
-	atSignIndex := strings.LastIndex(s.sender, "@")
+	atSignIndex := strings.LastIndex(receivingSession.sender, "@")
 	if atSignIndex >= 0 {
-		spfDomain = s.sender[atSignIndex+1:]
+		spfDomain = receivingSession.sender[atSignIndex+1:]
 		spfProperty = authenticationProperty{"smtp.mailfrom", hostCharacters(spfDomain)}
 	}
-	spfResult := checkSPF(lookups, s.resolver, s.connection.peer.IP, s.connection.helo, s.sender[:max(atSignIndex, 0)], spfDomain)
+	spfResult := checkSPF(lookups, receivingSession.resolver, receivingSession.connection.peer.IP, receivingSession.connection.helo, receivingSession.sender[:max(atSignIndex, 0)], spfDomain)
 	results := []authenticationResult{{"spf", spfResult, []authenticationProperty{spfProperty}}}
 	fields, afterHeader := splitHeader(content)
 	// A message that ends inside its header has no body for a signature to cover.
@@ -214,7 +214,7 @@ func (s *deliverySession) data(content []byte) *reply {
 		dropped := field.name == "return-path" || field.name == strings.ToLower(spamFilterField)
 		if field.name == "authentication-results" {
 			identifier, _, wellFormed := parseAuthenticationResults(field.value)
-			dropped = !wellFormed || strings.EqualFold(identifier, s.hostname)
+			dropped = !wellFormed || strings.EqualFold(identifier, receivingSession.hostname)
 		}
 		if !dropped {
 			keptFields.Write(field.bytes)
@@ -270,14 +270,14 @@ func (s *deliverySession) data(content []byte) *reply {
 	}
 	results = append(results, authenticationResult{"dmarc", dmarcResult, []authenticationProperty{{"header.from", hostCharacters(fromDomain)}}})
 
-	state := s.connection.tlsState
-	added := "Return-Path: <" + s.sender + ">\r\n" + s.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
-		helo, s.connection.peer, s.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
-		formatAuthenticationResults(s.hostname, results))
-	if s.filter != nil {
+	state := receivingSession.connection.tlsState
+	added := "Return-Path: <" + receivingSession.sender + ">\r\n" + receivingSession.deliveredTo + fmt.Sprintf("Received: from %s (%s) by %s with ESMTPS (%s %s); %s\r\nAuthentication-Results: %s\r\n",
+		helo, receivingSession.connection.peer, receivingSession.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z),
+		formatAuthenticationResults(receivingSession.hostname, results))
+	if receivingSession.filter != nil {
 		// The filter reads the message with the server's own Authentication-Results field, as a later training reads the stored file.
 		verdict := "untrained"
-		if score, trained := s.filter.score(tokenize(slices.Concat([]byte(added), keptFields.Bytes(), afterHeader[:min(len(afterHeader), tokenizedBytes)]), s.hostname)); trained {
+		if score, trained := receivingSession.filter.score(tokenize(slices.Concat([]byte(added), keptFields.Bytes(), afterHeader[:min(len(afterHeader), tokenizedBytes)]), receivingSession.hostname)); trained {
 			switch {
 			case score >= spamCutoff:
 				mailboxName = "Junk"
@@ -291,7 +291,7 @@ func (s *deliverySession) data(content []byte) *reply {
 		}
 		added += spamFilterField + ": " + verdict + "\r\n"
 	}
-	target, err := s.store.mailbox(mailboxName)
+	target, err := receivingSession.store.mailbox(mailboxName)
 	if err == nil {
 		_, err = target.deliver(io.MultiReader(strings.NewReader(added), &keptFields, bytes.NewReader(afterHeader)), nil, time.Now())
 	}
@@ -304,9 +304,9 @@ func (s *deliverySession) data(content []byte) *reply {
 
 var storeFailure = &reply{451, "4.3.0 The server failed to store the message."}
 
-func (s *deliverySession) reset() {
-	s.sender = ""
-	s.deliveredTo = ""
+func (receivingSession *deliverySession) reset() {
+	receivingSession.sender = ""
+	receivingSession.deliveredTo = ""
 }
 
 func main() {
