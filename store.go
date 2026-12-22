@@ -257,7 +257,7 @@ func (m *mailbox) deliver(content io.Reader, flags []string, internalDate time.T
 // add gives each temporary file of the directory the next UID as its name, for the message at the
 // same place, while the caller holds the mutex. The state file gains the messages before the files
 // take their names, so an addition that stops between the two steps leaves UIDs that stay unused.
-func (m *mailbox) add(temporaries []string, added []storedMessage) error {
+func (m *mailbox) add(temporaryFileNames []string, added []storedMessage) error {
 	held := len(m.state.Messages)
 	for index := range added {
 		added[index].UID = m.state.NextUID
@@ -265,7 +265,7 @@ func (m *mailbox) add(temporaries []string, added []storedMessage) error {
 	}
 	m.state.Messages = append(m.state.Messages, added...)
 	err := m.saveState()
-	for index, temporary := range temporaries {
+	for index, temporary := range temporaryFileNames {
 		if err == nil {
 			err = os.Rename(temporary, m.messagePath(added[index].UID))
 		}

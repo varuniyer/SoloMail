@@ -182,13 +182,13 @@ func (s *imapServer) serveConnection(socket net.Conn) {
 	trainByFlags := func(changes map[uint32][2][]string) {
 		trainedAs := map[string]string{}
 		for uid, flags := range changes {
-			gains := func(flag string) bool { return hasFlag(flags[1], flag) && !hasFlag(flags[0], flag) }
+			flagAdded := func(flag string) bool { return hasFlag(flags[1], flag) && !hasFlag(flags[0], flag) }
 			switch {
-			case gains("$Junk"):
+			case flagAdded("$Junk"):
 				trainedAs[selected.messagePath(uid)] = "spam"
-			case gains("$NotJunk") && !hasFlag(flags[1], "$Junk"):
+			case flagAdded("$NotJunk") && !hasFlag(flags[1], "$Junk"):
 				trainedAs[selected.messagePath(uid)] = "ham"
-			case gains(`\Seen`) && isNamed(selected, "INBOX"):
+			case flagAdded(`\Seen`) && isNamed(selected, "INBOX"):
 				trainedAs[selected.messagePath(uid)] = "read"
 			}
 		}
@@ -426,17 +426,17 @@ commands:
 			answer("OK", "The session has ended.")
 			ending = true
 		case "LOGIN":
-			if credentials, shaped := texts(2); shaped && !authenticated {
+			if credentials, hasExpectedParts := texts(2); hasExpectedParts && !authenticated {
 				login(credentials[0], credentials[1])
 			} else {
 				answer("BAD", "LOGIN takes a name and a password, once.")
 			}
 		case "AUTHENTICATE":
-			response, shaped := texts(2)
+			response, hasExpectedParts := texts(2)
 			if len(arguments) == 1 {
-				response, shaped = append(response, ""), arguments[0].list == nil
+				response, hasExpectedParts = append(response, ""), arguments[0].list == nil
 			}
-			if !shaped || authenticated {
+			if !hasExpectedParts || authenticated {
 				answer("BAD", "AUTHENTICATE takes a mechanism and a response, once.")
 				break
 			}
@@ -477,8 +477,8 @@ commands:
 			if len(arguments) == 4 && strings.EqualFold(arguments[2].text, "RETURN") && arguments[3].list != nil {
 				arguments = arguments[:2]
 			}
-			names, shaped := texts(2)
-			if !shaped {
+			names, hasExpectedParts := texts(2)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -511,8 +511,8 @@ commands:
 			}
 			answer("OK", "These are the mailboxes that the pattern matches.")
 		case "CREATE":
-			names, shaped := texts(1)
-			if !shaped {
+			names, hasExpectedParts := texts(1)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -528,8 +528,8 @@ commands:
 			}
 			answer("OK", "The mailbox exists now.")
 		case "DELETE":
-			names, shaped := texts(1)
-			if !shaped {
+			names, hasExpectedParts := texts(1)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -565,8 +565,8 @@ commands:
 				answer("OK", "The mailbox is gone.")
 			}
 		case "RENAME":
-			names, shaped := texts(2)
-			if !shaped {
+			names, hasExpectedParts := texts(2)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -651,8 +651,8 @@ commands:
 			answer("OK", "These are the mailbox's counts.")
 		case "SELECT", "EXAMINE":
 			deselect()
-			names, shaped := texts(1)
-			if !shaped {
+			names, hasExpectedParts := texts(1)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -840,8 +840,8 @@ commands:
 				answer("OK", "The messages carry their new flags.")
 			}
 		case "COPY", "UID COPY", "MOVE", "UID MOVE":
-			names, shaped := texts(2)
-			if !shaped {
+			names, hasExpectedParts := texts(2)
+			if !hasExpectedParts {
 				outsideGrammar()
 				break
 			}
@@ -873,24 +873,24 @@ commands:
 			}
 			selected.mutex.Unlock()
 			// A copy is a second name of the message's file, which no writer changes.
-			var temporaries []string
+			var temporaryFileNames []string
 			var added []storedMessage
 			var sourceUIDs, targetUIDs []uint32
 			target.mutex.Lock()
 			for index, source := range paths {
 				temporary := filepath.Join(target.directory, temporaryPrefix+rand.Text())
 				if os.Link(source, temporary) == nil {
-					temporaries, added = append(temporaries, temporary), append(added, storedMessage{Flags: copies[index].Flags, InternalDate: copies[index].InternalDate, Size: copies[index].Size})
+					temporaryFileNames, added = append(temporaryFileNames, temporary), append(added, storedMessage{Flags: copies[index].Flags, InternalDate: copies[index].InternalDate, Size: copies[index].Size})
 					sourceUIDs, targetUIDs = append(sourceUIDs, copies[index].UID), append(targetUIDs, target.state.NextUID+uint32(len(targetUIDs)))
 				}
 			}
 			var err error
 			if len(added) > 0 {
-				err = target.add(temporaries, added)
+				err = target.add(temporaryFileNames, added)
 			}
 			target.mutex.Unlock()
 			// A removal finds nothing where a rename has given the file its UID.
-			for _, temporary := range temporaries {
+			for _, temporary := range temporaryFileNames {
 				os.Remove(temporary)
 			}
 			copied := "The mailbox holds the copies."
