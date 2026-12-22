@@ -187,10 +187,10 @@ iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAA
 
 // FuzzTokenize requires of each message at most messageTokens tokens, each once, in valid UTF-8,
 // and within tokenBytes.
-func FuzzTokenize(f *testing.F) {
-	f.Add([]byte("Subject: =?utf-8?B?Z3LDvMOfZQ==?=\r\nFrom: a <b@example.org>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<a href=3D\"http://u@h.example.org:1/\">x</a><!-- c\r\n--b\r\nContent-Type: image/png; name=\"a.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"))
-	f.Add([]byte("Authentication-Results: mail.example.org; spf=pass smtp.mailfrom=example.org; dmarc=fail header.from=example.org\r\nFrom: \xff\xfe@example.org\r\n\r\n\xe9\xc3\xa9 \x00"))
-	f.Fuzz(func(t *testing.T, content []byte) {
+func FuzzTokenize(fuzzer *testing.F) {
+	fuzzer.Add([]byte("Subject: =?utf-8?B?Z3LDvMOfZQ==?=\r\nFrom: a <b@example.org>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<a href=3D\"http://u@h.example.org:1/\">x</a><!-- c\r\n--b\r\nContent-Type: image/png; name=\"a.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"))
+	fuzzer.Add([]byte("Authentication-Results: mail.example.org; spf=pass smtp.mailfrom=example.org; dmarc=fail header.from=example.org\r\nFrom: \xff\xfe@example.org\r\n\r\n\xe9\xc3\xa9 \x00"))
+	fuzzer.Fuzz(func(t *testing.T, content []byte) {
 		tokens := tokenize(content, serverName)
 		held := map[string]bool{}
 		for _, token := range tokens {

@@ -178,11 +178,11 @@ func TestSpamFilterSetsAnUnreadableStateAside(t *testing.T) {
 
 // FuzzReadSpamFilterState requires of each state that the reader accepts a score between zero
 // and one for its own tokens, and the same state after a save and a second read.
-func FuzzReadSpamFilterState(f *testing.F) {
-	f.Add([]byte(`{"Spam":200,"Ham":201,"Trainings":3,"Tokens":{"body:word":{"Spam":2,"Ham":1,"Training":3},"body:none":{}},"Messages":{"key":{"As":"read","Training":3}}}`))
-	f.Add([]byte(`{"Spam":18446744073709551615,"Ham":200,"Tokens":{"a":{"Spam":18446744073709551615},"b":{"Ham":18446744073709551615,"Spam":1}},"Messages":{}}`))
-	f.Add([]byte(`{"Spam":618,"Ham":200,"Tokens":{"0":{"Spam":1002209407300952170}}}`))
-	f.Fuzz(func(t *testing.T, content []byte) {
+func FuzzReadSpamFilterState(fuzzer *testing.F) {
+	fuzzer.Add([]byte(`{"Spam":200,"Ham":201,"Trainings":3,"Tokens":{"body:word":{"Spam":2,"Ham":1,"Training":3},"body:none":{}},"Messages":{"key":{"As":"read","Training":3}}}`))
+	fuzzer.Add([]byte(`{"Spam":18446744073709551615,"Ham":200,"Tokens":{"a":{"Spam":18446744073709551615},"b":{"Ham":18446744073709551615,"Spam":1}},"Messages":{}}`))
+	fuzzer.Add([]byte(`{"Spam":618,"Ham":200,"Tokens":{"0":{"Spam":1002209407300952170}}}`))
+	fuzzer.Fuzz(func(t *testing.T, content []byte) {
 		state, err := readSpamFilterState(content)
 		if err != nil {
 			return

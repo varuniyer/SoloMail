@@ -85,14 +85,14 @@ func loggedIn(t testing.TB, address string, encryption *tls.Config) *imapLines {
 }
 
 // response reads one response without its CRLF. A literal stays in it with its count and its bytes.
-func (l *imapLines) response() string {
-	l.t.Helper()
-	l.socket.SetReadDeadline(time.Now().Add(10 * time.Second))
+func (lines *imapLines) response() string {
+	lines.t.Helper()
+	lines.socket.SetReadDeadline(time.Now().Add(10 * time.Second))
 	response := ""
 	for {
-		line, err := l.reader.ReadString('\n')
+		line, err := lines.reader.ReadString('\n')
 		if err != nil {
-			l.t.Fatalf("the read after %q failed: %v", response, err)
+			lines.t.Fatalf("the read after %q failed: %v", response, err)
 		}
 		response += strings.TrimSuffix(line, "\r\n")
 		opening := strings.LastIndex(response, "{")
@@ -101,8 +101,8 @@ func (l *imapLines) response() string {
 			return response
 		}
 		literal := make([]byte, size)
-		if _, err := io.ReadFull(l.reader, literal); err != nil {
-			l.t.Fatal(err)
+		if _, err := io.ReadFull(lines.reader, literal); err != nil {
+			lines.t.Fatal(err)
 		}
 		response += "\r\n" + string(literal)
 	}
@@ -110,16 +110,16 @@ func (l *imapLines) response() string {
 
 // command sends the text under a new tag and returns the responses up to the tagged one, which
 // comes last without its tag.
-func (l *imapLines) command(text string) []string {
-	l.t.Helper()
-	l.lastTag++
-	tag := "t" + strconv.Itoa(l.lastTag)
-	if _, err := io.WriteString(l.socket, tag+" "+text+"\r\n"); err != nil {
-		l.t.Fatal(err)
+func (lines *imapLines) command(text string) []string {
+	lines.t.Helper()
+	lines.lastTag++
+	tag := "t" + strconv.Itoa(lines.lastTag)
+	if _, err := io.WriteString(lines.socket, tag+" "+text+"\r\n"); err != nil {
+		lines.t.Fatal(err)
 	}
 	var responses []string
 	for {
-		response := l.response()
+		response := lines.response()
 		if answer, tagged := strings.CutPrefix(response, tag+" "); tagged {
 			return append(responses, answer)
 		}
@@ -128,18 +128,18 @@ func (l *imapLines) command(text string) []string {
 }
 
 // sendAndRequireOK sends the command, which the server must answer with OK, and returns the untagged responses.
-func (l *imapLines) sendAndRequireOK(text string) []string {
-	l.t.Helper()
-	return l.answered(text, "OK")
+func (lines *imapLines) sendAndRequireOK(text string) []string {
+	lines.t.Helper()
+	return lines.answered(text, "OK")
 }
 
 // answered sends the command, whose tagged response must begin with the status, and returns the
 // responses before it.
-func (l *imapLines) answered(text, status string) []string {
-	l.t.Helper()
-	responses := l.command(text)
+func (lines *imapLines) answered(text, status string) []string {
+	lines.t.Helper()
+	responses := lines.command(text)
 	if answer := responses[len(responses)-1]; !strings.HasPrefix(answer, status+" ") {
-		l.t.Fatalf("%q got %q after %q", text, answer, responses[:len(responses)-1])
+		lines.t.Fatalf("%q got %q after %q", text, answer, responses[:len(responses)-1])
 	}
 	return responses[:len(responses)-1]
 }
@@ -155,28 +155,28 @@ func requireResponses(t testing.TB, responses []string, expected ...string) {
 const testMessage = "From: Someone <someone@example.com>\r\nTo: me@example.org\r\nSubject: a test\r\nDate: Wed, 04 Mar 2026 05:06:07 +0100\r\nMessage-ID: <1@example.com>\r\n\r\nA line of text.\r\n"
 
 // appendMessage stores the message in the mailbox with the flags through APPEND.
-func (l *imapLines) appendMessage(mailboxName, flags, content string) {
-	l.t.Helper()
-	l.sendAndRequireOK(fmt.Sprintf("APPEND %s (%s) {%d+}\r\n%s", mailboxName, flags, len(content), content))
+func (lines *imapLines) appendMessage(mailboxName, flags, content string) {
+	lines.t.Helper()
+	lines.sendAndRequireOK(fmt.Sprintf("APPEND %s (%s) {%d+}\r\n%s", mailboxName, flags, len(content), content))
 }
 
 // send writes the text to the socket as given.
-func (l *imapLines) send(text string) {
-	l.t.Helper()
-	if _, err := io.WriteString(l.socket, text); err != nil {
-		l.t.Fatal(err)
+func (lines *imapLines) send(text string) {
+	lines.t.Helper()
+	if _, err := io.WriteString(lines.socket, text); err != nil {
+		lines.t.Fatal(err)
 	}
 }
 
 // ended fails the test unless the server's next response begins with "* BYE" and ends the connection.
-func (l *imapLines) ended() {
-	l.t.Helper()
-	if response := l.response(); !strings.HasPrefix(response, "* BYE ") {
-		l.t.Errorf("the server sent %q on a connection that it had to end", response)
+func (lines *imapLines) ended() {
+	lines.t.Helper()
+	if response := lines.response(); !strings.HasPrefix(response, "* BYE ") {
+		lines.t.Errorf("the server sent %q on a connection that it had to end", response)
 	}
-	l.socket.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if line, err := l.reader.ReadString('\n'); err != io.EOF {
-		l.t.Errorf("the server sent %q, %v after its BYE", line, err)
+	lines.socket.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if line, err := lines.reader.ReadString('\n'); err != io.EOF {
+		lines.t.Errorf("the server sent %q, %v after its BYE", line, err)
 	}
 }
 
@@ -1073,7 +1073,7 @@ func BenchmarkIMAPMailboxOf5000Messages(b *testing.B) {
 
 // FuzzIMAPSession sends the bytes to a server after a login, on a store that holds two messages,
 // and requires the server to answer every line and to end with the connection.
-func FuzzIMAPSession(f *testing.F) {
+func FuzzIMAPSession(fuzzer *testing.F) {
 	for _, seed := range []string{
 		"a SELECT INBOX\r\na FETCH 1:* (FLAGS UID INTERNALDATE RFC822.SIZE ENVELOPE BODY BODYSTRUCTURE BODY[1.2.MIME]<1.2> RFC822)\r\n",
 		"a EXAMINE INBOX\r\na UID SEARCH CHARSET UTF-8 OR (NOT SEEN) (SENTBEFORE 1-Jan-2026 HEADER a b 1:* UID 2:*)\r\n",
@@ -1084,18 +1084,18 @@ func FuzzIMAPSession(f *testing.F) {
 		"a LIST {3}\r\nabc {1+}\r\n*\r\na ID NIL\r\na ENABLE x\r\na NAMESPACE\r\na UNSELECT\r\na CHECK\r\na LOGOUT\r\n",
 		"a AUTHENTICATE PLAIN\r\n*\r\na LOGIN a b\r\n",
 	} {
-		f.Add([]byte(seed))
+		fuzzer.Add([]byte(seed))
 	}
 	passwordHash, err := hashPassword(testPassword, 1)
 	if err != nil {
-		f.Fatal(err)
+		fuzzer.Fatal(err)
 	}
 	account, err := accountOf(testUser, passwordHash)
 	if err != nil {
-		f.Fatal(err)
+		fuzzer.Fatal(err)
 	}
-	certificate, roots := testCertificate(f, net.IPv4(127, 0, 0, 1))
-	f.Fuzz(func(t *testing.T, sent []byte) {
+	certificate, roots := testCertificate(fuzzer, net.IPv4(127, 0, 0, 1))
+	fuzzer.Fuzz(func(t *testing.T, sent []byte) {
 		data, err := openStore(t.TempDir())
 		if err != nil {
 			t.Fatal(err)

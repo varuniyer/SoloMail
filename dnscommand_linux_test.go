@@ -28,7 +28,7 @@ import (
 
 // TestMain runs the solomail command in a process that carries SOLOMAIL_TEST_RUNS_THE_COMMAND in its
 // environment, a shell with job control under the argument "job-control-shell", and the tests otherwise.
-func TestMain(m *testing.M) {
+func TestMain(testMain *testing.M) {
 	// The shell runs "solomail hash" in a foreground process group of its own and writes the command's
 	// process number and then the signal of each of its stops to its file 3.
 	if len(os.Args) == 2 && os.Args[1] == "job-control-shell" {
@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testMain.Run())
 }
 
 // dnsArguments returns the arguments of "solomail dns" for mail.example.org, example.org, and

@@ -7,14 +7,14 @@ import (
 
 // FuzzParseCommand requires parseCommand to return for every line and literal, with a tag and
 // arguments of one type each where it takes the command as well formed.
-func FuzzParseCommand(f *testing.F) {
+func FuzzParseCommand(fuzzer *testing.F) {
 	for _, seed := range []string{
 		"t LOGIN me password", `t LOGIN "me" "pass \"word\\"`, "t UID FETCH 1:*,3 (FLAGS BODY.PEEK[HEADER.FIELDS (From To)]<0.10>)", "t APPEND INBOX (\\Seen) {5+}", "t SEARCH OR (NOT SEEN) ((1:2))",
 		"t STORE 1 +FLAGS.SILENT \\Deleted", `t LIST (SPECIAL-USE) "" "*" RETURN (CHILDREN)`, "t", "", " ", "t (", "t )", `t "`, "t {", "t x{1}", "t BODY[", strings.Repeat("(", listDepth+2),
 	} {
-		f.Add(seed, "abc", " after)")
+		fuzzer.Add(seed, "abc", " after)")
 	}
-	f.Fuzz(func(t *testing.T, line, literal, afterLiteral string) {
+	fuzzer.Fuzz(func(t *testing.T, line, literal, afterLiteral string) {
 		commands := [][2][]string{{{line}, nil}}
 		if literalMarker.MatchString(line) {
 			commands = append(commands, [2][]string{{line, afterLiteral}, {literal}})
