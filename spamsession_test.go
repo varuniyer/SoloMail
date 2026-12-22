@@ -94,11 +94,11 @@ func TestSpamFilterLearnsFromIMAPAndFilesDeliveries(t *testing.T) {
 		client.appendMessage("Junk", "", hamLike(number))
 	}
 	requireUnits(0, 0)
-	client.succeed("SELECT Archive")
-	client.succeed("MOVE 1:* Junk")
+	client.sendAndRequireOK("SELECT Archive")
+	client.sendAndRequireOK("MOVE 1:* Junk")
 	requireUnits(2*minimumTrained-2, 0)
-	client.succeed("SELECT Junk")
-	client.succeed(fmt.Sprintf("MOVE 1:%d INBOX", minimumTrained-1))
+	client.sendAndRequireOK("SELECT Junk")
+	client.sendAndRequireOK(fmt.Sprintf("MOVE 1:%d INBOX", minimumTrained-1))
 	requireUnits(2*minimumTrained-2, 2*minimumTrained-2)
 	for number, message := range []string{spamLike(2000), hamLike(2000), hamLike(2001)} {
 		if verdict := verdictOf(t, address, encryption, message, inbox, uint32(minimumTrained+number)); verdict != "Solomail-Spam-Filter: untrained" {
@@ -108,17 +108,17 @@ func TestSpamFilterLearnsFromIMAPAndFilesDeliveries(t *testing.T) {
 
 	// A copy to Junk trains as a move does, and the two newest messages, which the user reads in
 	// the INBOX, count as one message of ham. A second read and a read in another mailbox leave the counts as they are.
-	client.succeed("SELECT INBOX")
-	client.succeed(fmt.Sprintf("COPY %d Junk", minimumTrained))
+	client.sendAndRequireOK("SELECT INBOX")
+	client.sendAndRequireOK(fmt.Sprintf("COPY %d Junk", minimumTrained))
 	requireUnits(2*minimumTrained, 2*minimumTrained-2)
-	client.succeed(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
+	client.sendAndRequireOK(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
 	requireUnits(2*minimumTrained, 2*minimumTrained-1)
-	client.succeed(fmt.Sprintf("STORE %d:* +FLAGS (\\Seen)", minimumTrained+1))
+	client.sendAndRequireOK(fmt.Sprintf("STORE %d:* +FLAGS (\\Seen)", minimumTrained+1))
 	requireUnits(2*minimumTrained, 2*minimumTrained)
-	client.succeed(fmt.Sprintf("STORE %d:* FLAGS (\\Seen \\Flagged)", minimumTrained+1))
-	client.succeed(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
-	client.succeed("SELECT Junk")
-	client.succeed("FETCH 1 BODY[]")
+	client.sendAndRequireOK(fmt.Sprintf("STORE %d:* FLAGS (\\Seen \\Flagged)", minimumTrained+1))
+	client.sendAndRequireOK(fmt.Sprintf("FETCH %d BODY[]", minimumTrained+1))
+	client.sendAndRequireOK("SELECT Junk")
+	client.sendAndRequireOK("FETCH 1 BODY[]")
 	requireUnits(2*minimumTrained, 2*minimumTrained)
 
 	// The trained filter files a message like the spam in Junk and one like the ham in the INBOX,
@@ -137,39 +137,39 @@ func TestSpamFilterLearnsFromIMAPAndFilesDeliveries(t *testing.T) {
 
 	// A message that the user reads and then moves to Junk ends as spam alone, and a second
 	// move of it to Junk changes nothing. The message is the INBOX's newest.
-	client.succeed("SELECT INBOX")
-	client.succeed("FETCH * BODY[]")
+	client.sendAndRequireOK("SELECT INBOX")
+	client.sendAndRequireOK("FETCH * BODY[]")
 	requireUnits(2*minimumTrained, 2*minimumTrained+1)
-	client.succeed("MOVE * Junk")
+	client.sendAndRequireOK("MOVE * Junk")
 	requireUnits(2*minimumTrained+2, 2*minimumTrained)
-	client.succeed("SELECT Junk")
-	client.succeed("COPY * INBOX")
+	client.sendAndRequireOK("SELECT Junk")
+	client.sendAndRequireOK("COPY * INBOX")
 	requireUnits(2*minimumTrained, 2*minimumTrained+2)
-	client.succeed("MOVE * Junk")
-	client.succeed("COPY * Junk")
+	client.sendAndRequireOK("MOVE * Junk")
+	client.sendAndRequireOK("COPY * Junk")
 	requireUnits(2*minimumTrained+2, 2*minimumTrained)
 
 	// A move out of Junk trains the message as ham in place of spam, and a move to Trash leaves
 	// each message as it is trained, as an expunge does.
-	client.succeed("MOVE 1 Archive")
+	client.sendAndRequireOK("MOVE 1 Archive")
 	requireUnits(2*minimumTrained, 2*minimumTrained+2)
-	client.succeed("MOVE 1 Trash")
-	client.succeed("STORE 1 +FLAGS (\\Deleted)")
-	client.succeed("EXPUNGE")
+	client.sendAndRequireOK("MOVE 1 Trash")
+	client.sendAndRequireOK("STORE 1 +FLAGS (\\Deleted)")
+	client.sendAndRequireOK("EXPUNGE")
 	requireUnits(2*minimumTrained, 2*minimumTrained+2)
 
 	// The $Junk keyword trains as a move to Junk does and the $NotJunk keyword as a move out of
 	// it, once for each message, in any mailbox and whatever the letters' case.
-	client.succeed("SELECT Archive")
-	client.succeed("STORE 1 +FLAGS ($junk)")
+	client.sendAndRequireOK("SELECT Archive")
+	client.sendAndRequireOK("STORE 1 +FLAGS ($junk)")
 	requireUnits(2*minimumTrained+2, 2*minimumTrained)
-	client.succeed("STORE 1 +FLAGS ($Junk $NotJunk)")
-	client.succeed("STORE 1 FLAGS ($Junk \\Seen)")
+	client.sendAndRequireOK("STORE 1 +FLAGS ($Junk $NotJunk)")
+	client.sendAndRequireOK("STORE 1 FLAGS ($Junk \\Seen)")
 	requireUnits(2*minimumTrained+2, 2*minimumTrained)
-	client.succeed("STORE 1 FLAGS ($NotJunk)")
+	client.sendAndRequireOK("STORE 1 FLAGS ($NotJunk)")
 	requireUnits(2*minimumTrained, 2*minimumTrained+2)
-	client.succeed("STORE 1 -FLAGS ($NotJunk)")
-	client.succeed("STORE 1 +FLAGS ($NOTJUNK)")
+	client.sendAndRequireOK("STORE 1 -FLAGS ($NotJunk)")
+	client.sendAndRequireOK("STORE 1 +FLAGS ($NOTJUNK)")
 	requireUnits(2*minimumTrained, 2*minimumTrained+2)
 
 	// A new process holds the training of this one.

@@ -80,7 +80,7 @@ func dialIMAP(t testing.TB, address string, encryption *tls.Config) *imapLines {
 func loggedIn(t testing.TB, address string, encryption *tls.Config) *imapLines {
 	t.Helper()
 	lines := dialIMAP(t, address, encryption)
-	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+	lines.sendAndRequireOK(`LOGIN ` + testUser + ` "` + testPassword + `"`)
 	return lines
 }
 
@@ -127,8 +127,8 @@ func (l *imapLines) command(text string) []string {
 	}
 }
 
-// succeed sends the command, which the server must answer with OK, and returns the untagged responses.
-func (l *imapLines) succeed(text string) []string {
+// sendAndRequireOK sends the command, which the server must answer with OK, and returns the untagged responses.
+func (l *imapLines) sendAndRequireOK(text string) []string {
 	l.t.Helper()
 	return l.answered(text, "OK")
 }
@@ -157,7 +157,7 @@ const testMessage = "From: Someone <someone@example.com>\r\nTo: me@example.org\r
 // appendMessage stores the message in the mailbox with the flags through APPEND.
 func (l *imapLines) appendMessage(mailboxName, flags, content string) {
 	l.t.Helper()
-	l.succeed(fmt.Sprintf("APPEND %s (%s) {%d+}\r\n%s", mailboxName, flags, len(content), content))
+	l.sendAndRequireOK(fmt.Sprintf("APPEND %s (%s) {%d+}\r\n%s", mailboxName, flags, len(content), content))
 }
 
 // send writes the text to the socket as given.
@@ -183,10 +183,10 @@ func (l *imapLines) ended() {
 func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
-	expect(t, lines.succeed("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
-	expect(t, lines.succeed(`ID ("name" "a test")`), `* ID ("name" "solomail")`)
-	expect(t, lines.succeed("ID NIL"), `* ID ("name" "solomail")`)
-	expect(t, lines.succeed("NOOP"))
+	expect(t, lines.sendAndRequireOK("CAPABILITY"), "* CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE")
+	expect(t, lines.sendAndRequireOK(`ID ("name" "a test")`), `* ID ("name" "solomail")`)
+	expect(t, lines.sendAndRequireOK("ID NIL"), `* ID ("name" "solomail")`)
+	expect(t, lines.sendAndRequireOK("NOOP"))
 	lines.answered("UNKNOWN", "BAD")
 	lines.answered("SELECT INBOX", "BAD")
 	lines.answered(`LIST "" "*"`, "BAD")
@@ -194,8 +194,8 @@ func TestIMAPServerNamesItsCapabilities(t *testing.T) {
 	if response := lines.response(); !strings.HasPrefix(response, "* BAD ") {
 		t.Errorf("an empty line got %q", response)
 	}
-	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
-	expect(t, lines.succeed("ENABLE UTF8=ACCEPT"), "* ENABLED")
+	lines.sendAndRequireOK(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+	expect(t, lines.sendAndRequireOK("ENABLE UTF8=ACCEPT"), "* ENABLED")
 	expect(t, lines.command("LOGOUT"), "* BYE The server closes the connection.", "OK The session has ended.")
 	if line, err := lines.reader.ReadString('\n'); err != io.EOF {
 		t.Errorf("the server sent %q, %v after LOGOUT", line, err)
@@ -215,8 +215,8 @@ func TestIMAPLoginTakesTheAccountAlone(t *testing.T) {
 	} {
 		lines := dialIMAP(t, address, encryption)
 		lines.answered("ENABLE UTF8=ACCEPT", "BAD")
-		lines.succeed(login)
-		lines.succeed("ENABLE UTF8=ACCEPT")
+		lines.sendAndRequireOK(login)
+		lines.sendAndRequireOK("ENABLE UTF8=ACCEPT")
 		lines.answered(login, "BAD")
 	}
 	// A literal without the plus sign and a response to AUTHENTICATE each wait for the server's line.
@@ -273,7 +273,7 @@ func TestIMAPFailedLoginsWaitAndEndTheConnection(t *testing.T) {
 		}
 		expect(t, responses, "NO [AUTHENTICATIONFAILED] The login failed.")
 		if attempt < loginAttempts-1 {
-			lines.succeed("NOOP")
+			lines.sendAndRequireOK("NOOP")
 		}
 	}
 	lines.ended()
@@ -283,20 +283,20 @@ func TestIMAPConnectionEndsAfterTooManyCommandsWithoutLogin(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
 	for range loginCommands {
-		lines.succeed("NOOP")
+		lines.sendAndRequireOK("NOOP")
 	}
 	lines.send("t NOOP\r\n")
 	lines.ended()
 	lines = loggedIn(t, address, encryption)
 	for range loginCommands + 1 {
-		lines.succeed("NOOP")
+		lines.sendAndRequireOK("NOOP")
 	}
 }
 
 func TestIMAPLineMustBeShortAndEndWithCRLF(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := dialIMAP(t, address, encryption)
-	lines.succeed("NOOP" + strings.Repeat(" ", commandBytes-len("t1 NOOP\r\n")))
+	lines.sendAndRequireOK("NOOP" + strings.Repeat(" ", commandBytes-len("t1 NOOP\r\n")))
 	lines.send("t2 NOOP" + strings.Repeat(" ", commandBytes-len("t2 NOOP\r\n")+1) + "\r\n")
 	lines.ended()
 	for _, line := range []string{"t NOOP\n", "t NO\rOP\r\n", "t NOOP\x00\r\n", "t NOOP\r\r\n"} {
@@ -312,10 +312,10 @@ func TestIMAPLiteralsStayWithinTheCommandBytes(t *testing.T) {
 	// A client that waits for the continuation request has sent nothing after the refusal.
 	expect(t, lines.command(fmt.Sprintf("LIST {%d}", commandBytes)), "NO [TOOBIG] The command is larger than this server takes.")
 	expect(t, lines.command(fmt.Sprintf("APPEND INBOX {%d}", commandBytes+messageBytes)), "NO [TOOBIG] The command is larger than this server takes.")
-	lines.succeed("NOOP")
-	lines.succeed(fmt.Sprintf("LIST {%d+}\r\n%s \"*\"", commandBytes-100, strings.Repeat("a", commandBytes-100)))
+	lines.sendAndRequireOK("NOOP")
+	lines.sendAndRequireOK(fmt.Sprintf("LIST {%d+}\r\n%s \"*\"", commandBytes-100, strings.Repeat("a", commandBytes-100)))
 	message := "Subject: a large message\r\n\r\n" + strings.Repeat("a", messageBytes)
-	lines.succeed(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
+	lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
 	// The bytes of a literal that comes without a wait would arrive as commands, so the connection ends.
 	lines.send(fmt.Sprintf("t APPEND INBOX {%d+}\r\n", commandBytes+messageBytes))
 	lines.ended()
@@ -343,14 +343,14 @@ func TestIMAPLiteralIsDataWhateverItHolds(t *testing.T) {
 	password := "x\r\ns1 LOGIN " + testUser + ` "` + testPassword + `"` + "\r\ns2 LOGOUT\r\n"
 	expect(t, lines.command(fmt.Sprintf("LOGIN %s {%d+}\r\n%s", testUser, len(password), password)), "NO [AUTHENTICATIONFAILED] The login failed.")
 	lines.answered("STATUS INBOX (MESSAGES)", "BAD")
-	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+	lines.sendAndRequireOK(`LOGIN ` + testUser + ` "` + testPassword + `"`)
 	// A marker inside a quoted string still announces a literal, and the command is outside the grammar.
 	expect(t, lines.command("CREATE \"a {4+}\r\nt9 x"), "BAD The command's arguments are outside of its grammar.")
-	expect(t, lines.succeed(`LIST "" "a*"`))
+	expect(t, lines.sendAndRequireOK(`LIST "" "a*"`))
 	// The message holds a line that is a command, and the mailbox takes it as a part of the message.
 	message := "Subject: a\r\n\r\nt7 DELETE Trash\r\n"
-	lines.succeed(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
-	expect(t, lines.succeed(`LIST "" Trash`), `* LIST (\HasNoChildren \Trash) "." "Trash"`)
+	lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
+	expect(t, lines.sendAndRequireOK(`LIST "" Trash`), `* LIST (\HasNoChildren \Trash) "." "Trash"`)
 }
 
 func TestIMAPServerSpeaksWithItsConnectionLimitOfClients(t *testing.T) {
@@ -410,32 +410,32 @@ func TestIMAPConnectionEndsAfterItsIdleTime(t *testing.T) {
 func TestIMAPListsMailboxesByPattern(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
-	expect(t, lines.succeed("NAMESPACE"), `* NAMESPACE (("" ".")) NIL NIL`)
+	expect(t, lines.sendAndRequireOK("NAMESPACE"), `* NAMESPACE (("" ".")) NIL NIL`)
 	for _, name := range []string{"Lists.Go.Announce", `"Lists.Other One"`, "Listless"} {
-		lines.succeed("CREATE " + name)
+		lines.sendAndRequireOK("CREATE " + name)
 	}
 	all := []string{
 		`* LIST (\HasNoChildren \Archive) "." "Archive"`, `* LIST (\HasNoChildren \Drafts) "." "Drafts"`, `* LIST (\HasNoChildren) "." "INBOX"`, `* LIST (\HasNoChildren \Junk) "." "Junk"`,
 		`* LIST (\HasNoChildren) "." "Listless"`, `* LIST (\HasChildren) "." "Lists"`, `* LIST (\HasChildren) "." "Lists.Go"`, `* LIST (\HasNoChildren) "." "Lists.Go.Announce"`,
 		`* LIST (\HasNoChildren) "." "Lists.Other One"`, `* LIST (\HasNoChildren \Sent) "." "Sent"`, `* LIST (\HasNoChildren \Trash) "." "Trash"`,
 	}
-	expect(t, lines.succeed(`LIST "" "*"`), all...)
-	expect(t, lines.succeed(`LIST "" *`), all...)
-	expect(t, lines.succeed(`LIST (SUBSCRIBED) "" "*" RETURN (CHILDREN SPECIAL-USE)`), all...)
-	expect(t, lines.succeed(`LSUB "" "*"`), strings.Split(strings.ReplaceAll(strings.Join(all, "\n"), "* LIST", "* LSUB"), "\n")...)
-	expect(t, lines.succeed(`LIST "" ""`), `* LIST (\Noselect) "." ""`)
-	expect(t, lines.succeed(`LIST "" "%"`), all[0], all[1], all[2], all[3], all[4], all[5], all[9], all[10])
-	expect(t, lines.succeed(`LIST "" "Lists.%"`), all[6], all[8])
-	expect(t, lines.succeed(`LIST "Lists." "%"`), all[6], all[8])
-	expect(t, lines.succeed(`LIST "Lists." "*"`), all[6], all[7], all[8])
-	expect(t, lines.succeed(`LIST "" "List%"`), all[4], all[5])
-	expect(t, lines.succeed(`LIST "" "*.%nn*"`), all[7])
-	expect(t, lines.succeed(`LIST "" inbox`), all[2])
-	expect(t, lines.succeed(`LIST "" "lists"`))
-	expect(t, lines.succeed(`LIST "" "(a|b)[c]+\\"`))
-	expect(t, lines.succeed(`LIST (SPECIAL-USE) "" "*"`), all[0], all[1], all[3], all[9], all[10])
-	expect(t, lines.succeed(`SUBSCRIBE Lists`))
-	expect(t, lines.succeed(`UNSUBSCRIBE Lists`))
+	expect(t, lines.sendAndRequireOK(`LIST "" "*"`), all...)
+	expect(t, lines.sendAndRequireOK(`LIST "" *`), all...)
+	expect(t, lines.sendAndRequireOK(`LIST (SUBSCRIBED) "" "*" RETURN (CHILDREN SPECIAL-USE)`), all...)
+	expect(t, lines.sendAndRequireOK(`LSUB "" "*"`), strings.Split(strings.ReplaceAll(strings.Join(all, "\n"), "* LIST", "* LSUB"), "\n")...)
+	expect(t, lines.sendAndRequireOK(`LIST "" ""`), `* LIST (\Noselect) "." ""`)
+	expect(t, lines.sendAndRequireOK(`LIST "" "%"`), all[0], all[1], all[2], all[3], all[4], all[5], all[9], all[10])
+	expect(t, lines.sendAndRequireOK(`LIST "" "Lists.%"`), all[6], all[8])
+	expect(t, lines.sendAndRequireOK(`LIST "Lists." "%"`), all[6], all[8])
+	expect(t, lines.sendAndRequireOK(`LIST "Lists." "*"`), all[6], all[7], all[8])
+	expect(t, lines.sendAndRequireOK(`LIST "" "List%"`), all[4], all[5])
+	expect(t, lines.sendAndRequireOK(`LIST "" "*.%nn*"`), all[7])
+	expect(t, lines.sendAndRequireOK(`LIST "" inbox`), all[2])
+	expect(t, lines.sendAndRequireOK(`LIST "" "lists"`))
+	expect(t, lines.sendAndRequireOK(`LIST "" "(a|b)[c]+\\"`))
+	expect(t, lines.sendAndRequireOK(`LIST (SPECIAL-USE) "" "*"`), all[0], all[1], all[3], all[9], all[10])
+	expect(t, lines.sendAndRequireOK(`SUBSCRIBE Lists`))
+	expect(t, lines.sendAndRequireOK(`UNSUBSCRIBE Lists`))
 	lines.answered(`LIST ""`, "BAD")
 	lines.answered(`LIST "" ("*")`, "BAD")
 }
@@ -462,22 +462,22 @@ func TestIMAPMailboxNamesStayInsideTheDataDirectory(t *testing.T) {
 		t.Errorf("the data directory went from %v to %v", before, after)
 	}
 	// A name of the longest length and one with each other printable character are mailboxes.
-	lines.succeed("CREATE " + strings.Repeat("a", 255))
-	lines.succeed(`CREATE "a b!#$&'()+,-:;<=>?@[]^_{|}~` + "`" + `"`)
-	expect(t, lines.succeed(`LIST "" "a b*"`), `* LIST (\HasNoChildren) "." "a b!#$&'()+,-:;<=>?@[]^_{|}~`+"`"+`"`)
+	lines.sendAndRequireOK("CREATE " + strings.Repeat("a", 255))
+	lines.sendAndRequireOK(`CREATE "a b!#$&'()+,-:;<=>?@[]^_{|}~` + "`" + `"`)
+	expect(t, lines.sendAndRequireOK(`LIST "" "a b*"`), `* LIST (\HasNoChildren) "." "a b!#$&'()+,-:;<=>?@[]^_{|}~`+"`"+`"`)
 }
 
 func TestIMAPCreatesRenamesAndDeletesMailboxes(t *testing.T) {
 	serving, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
-	lines.succeed("CREATE Projects.Mail.")
+	lines.sendAndRequireOK("CREATE Projects.Mail.")
 	lines.answered("CREATE Projects", "NO")
 	lines.answered("CREATE projects.Mail", "OK")
 	below, _ := serving.store.existing("Projects.Mail")
 	if _, err := below.deliver(strings.NewReader(testMessage), []string{`\Seen`}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, lines.succeed("STATUS Projects.Mail (MESSAGES UIDNEXT UNSEEN RECENT DELETED SIZE)"), fmt.Sprintf(`* STATUS "Projects.Mail" (MESSAGES 1 UIDNEXT 2 UNSEEN 0 RECENT 0 DELETED 0 SIZE %d)`, len(testMessage)))
+	expect(t, lines.sendAndRequireOK("STATUS Projects.Mail (MESSAGES UIDNEXT UNSEEN RECENT DELETED SIZE)"), fmt.Sprintf(`* STATUS "Projects.Mail" (MESSAGES 1 UIDNEXT 2 UNSEEN 0 RECENT 0 DELETED 0 SIZE %d)`, len(testMessage)))
 	lines.answered("STATUS Projects.Mail (MESSAGES OTHER)", "BAD")
 	lines.answered("STATUS Projects.Mail MESSAGES", "BAD")
 	lines.answered("STATUS Absent (MESSAGES)", "NO")
@@ -488,24 +488,24 @@ func TestIMAPCreatesRenamesAndDeletesMailboxes(t *testing.T) {
 	lines.answered("RENAME Absent Other", "NO")
 	lines.answered("RENAME Projects Trash", "NO")
 	lines.answered("RENAME Projects Projects.Below", "NO")
-	lines.succeed("RENAME Projects Work.Current")
-	expect(t, lines.succeed(`LIST "" "*o*"`), `* LIST (\HasChildren) "." "Work"`, `* LIST (\HasChildren) "." "Work.Current"`, `* LIST (\HasNoChildren) "." "Work.Current.Mail"`, `* LIST (\HasChildren) "." "projects"`, `* LIST (\HasNoChildren) "." "projects.Mail"`)
-	expect(t, lines.succeed("STATUS Work.Current.Mail (MESSAGES UIDNEXT)"), `* STATUS "Work.Current.Mail" (MESSAGES 1 UIDNEXT 2)`)
+	lines.sendAndRequireOK("RENAME Projects Work.Current")
+	expect(t, lines.sendAndRequireOK(`LIST "" "*o*"`), `* LIST (\HasChildren) "." "Work"`, `* LIST (\HasChildren) "." "Work.Current"`, `* LIST (\HasNoChildren) "." "Work.Current.Mail"`, `* LIST (\HasChildren) "." "projects"`, `* LIST (\HasNoChildren) "." "projects.Mail"`)
+	expect(t, lines.sendAndRequireOK("STATUS Work.Current.Mail (MESSAGES UIDNEXT)"), `* STATUS "Work.Current.Mail" (MESSAGES 1 UIDNEXT 2)`)
 	if content, err := os.ReadFile(filepath.Join(serving.store.directory, "Work.Current.Mail", "1")); err != nil || string(content) != testMessage {
 		t.Errorf("the renamed mailbox's file holds %q, %v", content, err)
 	}
 	for _, name := range []string{"Work.Current.Mail", "Work.Current", "Work", "projects.Mail", "projects", "Trash"} {
-		lines.succeed("DELETE " + name)
+		lines.sendAndRequireOK("DELETE " + name)
 	}
 	if names := fileNames(t, serving.store.directory); !slices.Equal(names, []string{"Archive", "Drafts", "INBOX", "Junk", "Sent"}) {
 		t.Errorf("the data directory holds %v", names)
 	}
 	// A mailbox that takes a deleted one's name takes another UIDVALIDITY.
-	lines.succeed("CREATE Again")
-	first := lines.succeed("STATUS Again (UIDVALIDITY)")
-	lines.succeed("DELETE Again")
-	lines.succeed("CREATE Again")
-	if second := lines.succeed("STATUS Again (UIDVALIDITY)"); second[0] == first[0] {
+	lines.sendAndRequireOK("CREATE Again")
+	first := lines.sendAndRequireOK("STATUS Again (UIDVALIDITY)")
+	lines.sendAndRequireOK("DELETE Again")
+	lines.sendAndRequireOK("CREATE Again")
+	if second := lines.sendAndRequireOK("STATUS Again (UIDVALIDITY)"); second[0] == first[0] {
 		t.Errorf("the mailbox that took a deleted one's name has %q again", second)
 	}
 	// A new process finds the mailboxes that the directory holds and creates each one that its start needs.
@@ -536,48 +536,48 @@ func TestIMAPSelectReportsTheMailbox(t *testing.T) {
 	lines.answered("STORE 1 +FLAGS (\\Deleted)", "NO")
 	lines.answered("EXPUNGE", "NO")
 	lines.answered("MOVE 1 Trash", "NO")
-	lines.succeed("CLOSE")
+	lines.sendAndRequireOK("CLOSE")
 	lines.answered("FETCH 1 FLAGS", "BAD")
 	lines.answered("CLOSE", "BAD")
 	// A failed SELECT leaves no mailbox selected.
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("SELECT INBOX")
 	lines.answered("SELECT Absent", "NO")
 	lines.answered("FETCH 1 FLAGS", "BAD")
-	lines.succeed("SELECT INBOX")
-	lines.succeed("UNSELECT")
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK("UNSELECT")
 	lines.answered("UNSELECT", "BAD")
-	lines.succeed("SELECT Trash")
-	expect(t, lines.succeed("CHECK"))
+	lines.sendAndRequireOK("SELECT Trash")
+	expect(t, lines.sendAndRequireOK("CHECK"))
 }
 
 func TestIMAPFetchReturnsEachItem(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
 	for index := range 4 {
-		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", `\Draft \Seen`}[index], index+1, len(testMessage), testMessage))
+		lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", `\Draft \Seen`}[index], index+1, len(testMessage), testMessage))
 	}
-	lines.succeed("SELECT INBOX")
-	lines.succeed(`UID STORE 2 +FLAGS.SILENT (\Deleted)`)
-	lines.succeed("EXPUNGE")
-	expect(t, lines.succeed("FETCH 1:* (UID FLAGS)"), `* 1 FETCH (UID 1 FLAGS (\Seen))`, "* 2 FETCH (UID 3 FLAGS ($Label))", `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
-	expect(t, lines.succeed("FETCH 3:2 UID"), "* 2 FETCH (UID 3)", "* 3 FETCH (UID 4)")
-	expect(t, lines.succeed("FETCH *,1 UID"), "* 1 FETCH (UID 1)", "* 3 FETCH (UID 4)")
-	expect(t, lines.succeed("UID FETCH 2:3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))")
-	expect(t, lines.succeed("UID FETCH 9:* (FLAGS UID)"), `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
-	expect(t, lines.succeed("UID FETCH 2 FLAGS"))
-	expect(t, lines.succeed("FETCH 2 FAST"), fmt.Sprintf(`* 2 FETCH (FLAGS ($Label) INTERNALDATE "03-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)))
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK(`UID STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.sendAndRequireOK("EXPUNGE")
+	expect(t, lines.sendAndRequireOK("FETCH 1:* (UID FLAGS)"), `* 1 FETCH (UID 1 FLAGS (\Seen))`, "* 2 FETCH (UID 3 FLAGS ($Label))", `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
+	expect(t, lines.sendAndRequireOK("FETCH 3:2 UID"), "* 2 FETCH (UID 3)", "* 3 FETCH (UID 4)")
+	expect(t, lines.sendAndRequireOK("FETCH *,1 UID"), "* 1 FETCH (UID 1)", "* 3 FETCH (UID 4)")
+	expect(t, lines.sendAndRequireOK("UID FETCH 2:3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))")
+	expect(t, lines.sendAndRequireOK("UID FETCH 9:* (FLAGS UID)"), `* 3 FETCH (UID 4 FLAGS (\Draft \Seen))`)
+	expect(t, lines.sendAndRequireOK("UID FETCH 2 FLAGS"))
+	expect(t, lines.sendAndRequireOK("FETCH 2 FAST"), fmt.Sprintf(`* 2 FETCH (FLAGS ($Label) INTERNALDATE "03-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)))
 	envelope := `ENVELOPE ("Wed, 04 Mar 2026 05:06:07 +0100" "a test" (("Someone" NIL "someone" "example.com")) (("Someone" NIL "someone" "example.com")) (("Someone" NIL "someone" "example.com")) ((NIL NIL "me" "example.org")) NIL NIL NIL "<1@example.com>")`
-	expect(t, lines.succeed("FETCH 1 ALL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s)`, len(testMessage), envelope))
-	expect(t, lines.succeed("FETCH 1 FULL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s BODY ("text" "plain" NIL NIL NIL "7BIT" 17 1))`, len(testMessage), envelope))
-	expect(t, lines.succeed("FETCH 1 BODYSTRUCTURE"), `* 1 FETCH (BODYSTRUCTURE ("text" "plain" NIL NIL NIL "7BIT" 17 1 NIL NIL NIL NIL))`)
+	expect(t, lines.sendAndRequireOK("FETCH 1 ALL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s)`, len(testMessage), envelope))
+	expect(t, lines.sendAndRequireOK("FETCH 1 FULL"), fmt.Sprintf(`* 1 FETCH (FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d %s BODY ("text" "plain" NIL NIL NIL "7BIT" 17 1))`, len(testMessage), envelope))
+	expect(t, lines.sendAndRequireOK("FETCH 1 BODYSTRUCTURE"), `* 1 FETCH (BODYSTRUCTURE ("text" "plain" NIL NIL NIL "7BIT" 17 1 NIL NIL NIL NIL))`)
 	header, text, _ := strings.Cut(testMessage, "\r\n\r\n")
 	header += "\r\n\r\n"
 	literal := func(content string) string { return fmt.Sprintf("{%d}\r\n%s", len(content), content) }
-	expect(t, lines.succeed("FETCH 1 (BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[2])"),
+	expect(t, lines.sendAndRequireOK("FETCH 1 (BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[2])"),
 		"* 1 FETCH (BODY[] "+literal(testMessage)+" BODY[HEADER] "+literal(header)+" BODY[TEXT] "+literal(text)+" BODY[1] "+literal(text)+" BODY[1.MIME] "+literal(header)+" BODY[2] {0}\r\n)")
-	expect(t, lines.succeed("FETCH 1 (RFC822.HEADER body.peek[header.fields (subject DATE)] BODY.PEEK[HEADER.FIELDS.NOT (From To Subject Date)])"),
+	expect(t, lines.sendAndRequireOK("FETCH 1 (RFC822.HEADER body.peek[header.fields (subject DATE)] BODY.PEEK[HEADER.FIELDS.NOT (From To Subject Date)])"),
 		"* 1 FETCH (RFC822.HEADER "+literal(header)+" BODY[header.fields (subject DATE)] "+literal("Subject: a test\r\nDate: Wed, 04 Mar 2026 05:06:07 +0100\r\n\r\n")+" BODY[HEADER.FIELDS.NOT (From To Subject Date)] "+literal("Message-ID: <1@example.com>\r\n\r\n")+")")
-	expect(t, lines.succeed("FETCH 1 (BODY.PEEK[]<0.4> BODY.PEEK[TEXT]<2.6> BODY.PEEK[TEXT]<10.100> BODY.PEEK[TEXT]<100.5> BODY.PEEK[TEXT]<9223372036854775807.9223372036854775807> BODY.PEEK[TEXT]<1.9223372036854775807>)"),
+	expect(t, lines.sendAndRequireOK("FETCH 1 (BODY.PEEK[]<0.4> BODY.PEEK[TEXT]<2.6> BODY.PEEK[TEXT]<10.100> BODY.PEEK[TEXT]<100.5> BODY.PEEK[TEXT]<9223372036854775807.9223372036854775807> BODY.PEEK[TEXT]<1.9223372036854775807>)"),
 		"* 1 FETCH (BODY[]<0> {4}\r\nFrom BODY[TEXT]<2> {6}\r\nline o BODY[TEXT]<10> {7}\r\ntext.\r\n BODY[TEXT]<100> {0}\r\n BODY[TEXT]<9223372036854775807> {0}\r\n BODY[TEXT]<1> {16}\r\n line of text.\r\n)")
 	for _, malformed := range []string{
 		"FETCH 4 FLAGS", "FETCH 0 FLAGS", "FETCH 1:0 FLAGS", "FETCH 1, FLAGS", "FETCH a FLAGS", "FETCH 1 OTHER", "FETCH 1 ()", "FETCH 1", "FETCH 1 FLAGS UID", "FETCH 1 (FLAGS (UID))",
@@ -588,26 +588,26 @@ func TestIMAPFetchReturnsEachItem(t *testing.T) {
 		lines.answered(malformed, "BAD")
 	}
 	// A UID or a UID range that the mailbox lacks names no message.
-	expect(t, lines.succeed("UID FETCH 100:200,4294967295 FLAGS"))
+	expect(t, lines.sendAndRequireOK("UID FETCH 100:200,4294967295 FLAGS"))
 }
 
 func TestIMAPFetchOfASectionSetsTheSeenFlag(t *testing.T) {
 	_, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
 	lines.appendMessage("INBOX", "", testMessage)
-	lines.succeed("EXAMINE INBOX")
-	lines.succeed("FETCH 1 BODY[]")
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("EXAMINE INBOX")
+	lines.sendAndRequireOK("FETCH 1 BODY[]")
+	lines.sendAndRequireOK("SELECT INBOX")
 	for _, peeking := range []string{"BODY.PEEK[]", "RFC822.HEADER", "ENVELOPE", "BODYSTRUCTURE", "RFC822.SIZE"} {
-		if responses := lines.succeed("FETCH 1 " + peeking); len(responses) != 1 {
+		if responses := lines.sendAndRequireOK("FETCH 1 " + peeking); len(responses) != 1 {
 			t.Errorf("the fetch of %s got %q", peeking, responses)
 		}
 	}
-	expect(t, lines.succeed("FETCH 1 FLAGS"), "* 1 FETCH (FLAGS ())")
-	if responses := lines.succeed("FETCH 1 RFC822.TEXT"); len(responses) != 2 || responses[1] != `* 1 FETCH (UID 1 FLAGS (\Seen))` {
+	expect(t, lines.sendAndRequireOK("FETCH 1 FLAGS"), "* 1 FETCH (FLAGS ())")
+	if responses := lines.sendAndRequireOK("FETCH 1 RFC822.TEXT"); len(responses) != 2 || responses[1] != `* 1 FETCH (UID 1 FLAGS (\Seen))` {
 		t.Errorf("the first fetch of the text got %q", responses)
 	}
-	if responses := lines.succeed("FETCH 1 (BODY[1] RFC822)"); len(responses) != 1 {
+	if responses := lines.sendAndRequireOK("FETCH 1 (BODY[1] RFC822)"); len(responses) != 1 {
 		t.Errorf("the second fetch of the text got %q", responses)
 	}
 }
@@ -638,8 +638,8 @@ func TestIMAPFetchAnswersForMalformedMail(t *testing.T) {
 	for _, content := range malformed {
 		lines.appendMessage("INBOX", "", content)
 	}
-	lines.succeed("SELECT INBOX")
-	responses := lines.succeed("FETCH 1:* (ENVELOPE BODY BODYSTRUCTURE BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[1.1.1.1] BODY.PEEK[1.HEADER] BODY.PEEK[1.TEXT] BODY.PEEK[HEADER.FIELDS (From)])")
+	lines.sendAndRequireOK("SELECT INBOX")
+	responses := lines.sendAndRequireOK("FETCH 1:* (ENVELOPE BODY BODYSTRUCTURE BODY.PEEK[] BODY.PEEK[HEADER] BODY.PEEK[TEXT] BODY.PEEK[1] BODY.PEEK[1.MIME] BODY.PEEK[1.1.1.1] BODY.PEEK[1.HEADER] BODY.PEEK[1.TEXT] BODY.PEEK[HEADER.FIELDS (From)])")
 	if len(responses) != len(malformed) {
 		t.Fatalf("the fetch got %d responses for %d messages", len(responses), len(malformed))
 	}
@@ -673,7 +673,7 @@ func TestIMAPFetchAnswersForMalformedMail(t *testing.T) {
 			t.Errorf("message %d has the unbalanced structure %q", index+1, structure)
 		}
 	}
-	lines.succeed(`SEARCH OR (FROM a TO b SUBJECT c) (SENTSINCE 1-Jan-2020 BODY body TEXT deep HEADER Content-Type multipart)`)
+	lines.sendAndRequireOK(`SEARCH OR (FROM a TO b SUBJECT c) (SENTSINCE 1-Jan-2020 BODY body TEXT deep HEADER Content-Type multipart)`)
 }
 
 func TestIMAPStoreChangesFlags(t *testing.T) {
@@ -682,16 +682,16 @@ func TestIMAPStoreChangesFlags(t *testing.T) {
 	for range 3 {
 		lines.appendMessage("INBOX", "", testMessage)
 	}
-	lines.succeed("SELECT INBOX")
-	expect(t, lines.succeed(`STORE 1:2 +FLAGS (\Seen $Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, `* 1 FETCH (UID 1 FLAGS (\Seen $Label))`, `* 2 FETCH (UID 2 FLAGS (\Seen $Label))`)
-	expect(t, lines.succeed(`STORE 2 +FLAGS \seen \FLAGGED $label`), `* 2 FETCH (UID 2 FLAGS (\Seen $Label \Flagged))`)
-	expect(t, lines.succeed(`STORE 2 -FLAGS (\Seen $LABEL \Draft)`), `* 2 FETCH (UID 2 FLAGS (\Flagged))`)
-	expect(t, lines.succeed(`UID STORE 3 FLAGS (\Answered \Deleted)`), `* 3 FETCH (UID 3 FLAGS (\Answered \Deleted))`)
-	expect(t, lines.succeed(`STORE 3 FLAGS ()`), `* 3 FETCH (UID 3 FLAGS ())`)
-	expect(t, lines.succeed(`STORE 3 FLAGS.SILENT (\Draft)`))
-	expect(t, lines.succeed(`STORE 3 +flags.silent (\Draft)`))
-	expect(t, lines.succeed(`UID STORE 7 +FLAGS (\Seen)`))
-	expect(t, lines.succeed("FETCH 1:* FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`, `* 2 FETCH (FLAGS (\Flagged))`, `* 3 FETCH (FLAGS (\Draft))`)
+	lines.sendAndRequireOK("SELECT INBOX")
+	expect(t, lines.sendAndRequireOK(`STORE 1:2 +FLAGS (\Seen $Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, `* 1 FETCH (UID 1 FLAGS (\Seen $Label))`, `* 2 FETCH (UID 2 FLAGS (\Seen $Label))`)
+	expect(t, lines.sendAndRequireOK(`STORE 2 +FLAGS \seen \FLAGGED $label`), `* 2 FETCH (UID 2 FLAGS (\Seen $Label \Flagged))`)
+	expect(t, lines.sendAndRequireOK(`STORE 2 -FLAGS (\Seen $LABEL \Draft)`), `* 2 FETCH (UID 2 FLAGS (\Flagged))`)
+	expect(t, lines.sendAndRequireOK(`UID STORE 3 FLAGS (\Answered \Deleted)`), `* 3 FETCH (UID 3 FLAGS (\Answered \Deleted))`)
+	expect(t, lines.sendAndRequireOK(`STORE 3 FLAGS ()`), `* 3 FETCH (UID 3 FLAGS ())`)
+	expect(t, lines.sendAndRequireOK(`STORE 3 FLAGS.SILENT (\Draft)`))
+	expect(t, lines.sendAndRequireOK(`STORE 3 +flags.silent (\Draft)`))
+	expect(t, lines.sendAndRequireOK(`UID STORE 7 +FLAGS (\Seen)`))
+	expect(t, lines.sendAndRequireOK("FETCH 1:* FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`, `* 2 FETCH (FLAGS (\Flagged))`, `* 3 FETCH (FLAGS (\Draft))`)
 	for _, malformed := range []string{`STORE 1 +FLAGS (\Recent)`, `STORE 1 +FLAGS (\Other)`, `STORE 1 +FLAGS ("quoted")`, `STORE 1 +FLAGS ((a))`, `STORE 1 FLAGS`, `STORE 1 OTHER (\Seen)`, `STORE 4 +FLAGS (\Seen)`, `STORE 1 +FLAGS (a]b)`, `STORE 1 +FLAGS \*`} {
 		lines.answered(malformed, "BAD")
 	}
@@ -707,10 +707,10 @@ func TestIMAPStoreChangesFlags(t *testing.T) {
 	for index := range flagLimit {
 		keywords += " keyword" + strconv.Itoa(index)
 	}
-	lines.succeed("STORE 2 FLAGS.SILENT (" + keywords[1:] + ")")
+	lines.sendAndRequireOK("STORE 2 FLAGS.SILENT (" + keywords[1:] + ")")
 	lines.answered("STORE 2 +FLAGS.SILENT (another)", "NO")
 	lines.answered("STORE 1 FLAGS.SILENT (another"+keywords+")", "NO")
-	expect(t, lines.succeed("FETCH 1 FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`)
+	expect(t, lines.sendAndRequireOK("FETCH 1 FLAGS"), `* 1 FETCH (FLAGS (\Seen $Label))`)
 }
 
 func TestIMAPExpungeRemovesDeletedMessages(t *testing.T) {
@@ -720,31 +720,31 @@ func TestIMAPExpungeRemovesDeletedMessages(t *testing.T) {
 		lines.appendMessage("INBOX", "", testMessage)
 	}
 	inbox, _ := serving.store.existing("INBOX")
-	lines.succeed("SELECT INBOX")
-	lines.succeed(`STORE 2,4:6 +FLAGS.SILENT (\Deleted)`)
-	expect(t, lines.succeed("UID EXPUNGE 4:5,9"), "* 4 EXPUNGE", "* 4 EXPUNGE")
-	expect(t, lines.succeed("UID EXPUNGE 1"))
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK(`STORE 2,4:6 +FLAGS.SILENT (\Deleted)`)
+	expect(t, lines.sendAndRequireOK("UID EXPUNGE 4:5,9"), "* 4 EXPUNGE", "* 4 EXPUNGE")
+	expect(t, lines.sendAndRequireOK("UID EXPUNGE 1"))
 	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{1, 2, 3, 6}) {
 		t.Errorf("after UID EXPUNGE the mailbox holds the UIDs %v", uids)
 	}
-	expect(t, lines.succeed("EXPUNGE"), "* 2 EXPUNGE", "* 3 EXPUNGE")
-	expect(t, lines.succeed("EXPUNGE"))
+	expect(t, lines.sendAndRequireOK("EXPUNGE"), "* 2 EXPUNGE", "* 3 EXPUNGE")
+	expect(t, lines.sendAndRequireOK("EXPUNGE"))
 	lines.answered("EXPUNGE 1", "BAD")
 	lines.answered("UID EXPUNGE a", "BAD")
-	lines.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
-	lines.succeed("EXAMINE INBOX")
-	lines.succeed("CLOSE")
+	lines.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	lines.sendAndRequireOK("EXAMINE INBOX")
+	lines.sendAndRequireOK("CLOSE")
 	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{1, 3}) {
 		t.Errorf("after CLOSE of a mailbox selected for reading it holds the UIDs %v", uids)
 	}
-	lines.succeed("SELECT INBOX")
-	lines.succeed("UNSELECT")
-	lines.succeed("SELECT INBOX")
-	lines.succeed("CLOSE")
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK("UNSELECT")
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK("CLOSE")
 	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{3}) {
 		t.Errorf("after CLOSE the mailbox holds the UIDs %v", uids)
 	}
-	expect(t, lines.succeed("STATUS INBOX (MESSAGES UIDNEXT)"), `* STATUS "INBOX" (MESSAGES 1 UIDNEXT 7)`)
+	expect(t, lines.sendAndRequireOK("STATUS INBOX (MESSAGES UIDNEXT)"), `* STATUS "INBOX" (MESSAGES 1 UIDNEXT 7)`)
 }
 
 func TestIMAPAppendStoresAMessage(t *testing.T) {
@@ -775,12 +775,12 @@ func TestIMAPAppendStoresAMessage(t *testing.T) {
 	} {
 		lines.answered("APPEND "+refused.arguments, refused.status)
 	}
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("SELECT INBOX")
 	literal := fmt.Sprintf("BODY[] {%d}\r\n%s)", len(testMessage), testMessage)
-	expect(t, lines.succeed("FETCH 3:4 (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])"),
+	expect(t, lines.sendAndRequireOK("FETCH 3:4 (FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])"),
 		fmt.Sprintf(`* 3 FETCH (FLAGS () INTERNALDATE "04-Mar-2026 05:06:07 -0800" RFC822.SIZE %d %s`, len(testMessage), literal),
 		fmt.Sprintf(`* 4 FETCH (FLAGS () INTERNALDATE "14-Mar-2026 05:06:07 +0000" RFC822.SIZE %d %s`, len(testMessage), literal))
-	expect(t, lines.succeed("FETCH 2,5 (FLAGS BODY.PEEK[])"), `* 2 FETCH (FLAGS (\Seen $Label) `+literal, "* 5 FETCH (FLAGS () "+literal)
+	expect(t, lines.sendAndRequireOK("FETCH 2,5 (FLAGS BODY.PEEK[])"), `* 2 FETCH (FLAGS (\Seen $Label) `+literal, "* 5 FETCH (FLAGS () "+literal)
 	inbox.mutex.Lock()
 	defer inbox.mutex.Unlock()
 	if received := inbox.state.Messages[0].InternalDate; received.Before(before) || received.After(time.Now()) {
@@ -792,14 +792,14 @@ func TestIMAPCopyAndMoveAddMessagesToAnotherMailbox(t *testing.T) {
 	serving, address, encryption := startIMAP(t)
 	lines := loggedIn(t, address, encryption)
 	for index := range 5 {
-		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", "", `\Flagged`}[index], index+1, len(testMessage), testMessage))
+		lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 05:06:07 +0100\" {%d+}\r\n%s", []string{`\Seen`, "", "$Label", "", `\Flagged`}[index], index+1, len(testMessage), testMessage))
 	}
 	archive, _ := serving.store.existing("Archive")
 	inbox, _ := serving.store.existing("INBOX")
 	trash, _ := serving.store.existing("Trash")
-	lines.succeed("SELECT INBOX")
-	lines.succeed(`STORE 2 +FLAGS.SILENT (\Deleted)`)
-	lines.succeed("EXPUNGE")
+	lines.sendAndRequireOK("SELECT INBOX")
+	lines.sendAndRequireOK(`STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.sendAndRequireOK("EXPUNGE")
 	expect(t, lines.command("COPY 1,3:4 Archive"), fmt.Sprintf("OK [COPYUID %d 1,4:5 1:3] The mailbox holds the copies.", archive.state.UIDValidity))
 	expect(t, lines.command("UID COPY 3 archive"), "NO [TRYCREATE] The server holds no mailbox of that name.")
 	expect(t, lines.command("UID COPY 3,9 Archive"), fmt.Sprintf("OK [COPYUID %d 3 4] The mailbox holds the copies.", archive.state.UIDValidity))
@@ -814,8 +814,8 @@ func TestIMAPCopyAndMoveAddMessagesToAnotherMailbox(t *testing.T) {
 	if uids := storedUIDs(t, inbox); !slices.Equal(uids, []uint32{4}) {
 		t.Errorf("the INBOX holds the UIDs %v", uids)
 	}
-	lines.succeed("SELECT Archive")
-	expect(t, lines.succeed("FETCH 1:* (UID FLAGS INTERNALDATE RFC822.SIZE)"),
+	lines.sendAndRequireOK("SELECT Archive")
+	expect(t, lines.sendAndRequireOK("FETCH 1:* (UID FLAGS INTERNALDATE RFC822.SIZE)"),
 		fmt.Sprintf(`* 1 FETCH (UID 1 FLAGS (\Seen) INTERNALDATE "01-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)), fmt.Sprintf(`* 2 FETCH (UID 2 FLAGS () INTERNALDATE "04-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)),
 		fmt.Sprintf(`* 3 FETCH (UID 3 FLAGS (\Flagged) INTERNALDATE "05-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)), fmt.Sprintf(`* 4 FETCH (UID 4 FLAGS ($Label) INTERNALDATE "03-Mar-2026 05:06:07 +0100" RFC822.SIZE %d)`, len(testMessage)))
 	for _, uid := range storedUIDs(t, archive) {
@@ -844,7 +844,7 @@ func TestIMAPSearchMatchesTheAddressesOfAnAddressField(t *testing.T) {
 	} {
 		lines.appendMessage("INBOX", "", header+"\r\n\r\nA line of text.\r\n")
 	}
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("SELECT INBOX")
 	for _, search := range []struct{ keys, found string }{
 		// A key matches a decoded display name, and the field's own text only where the field is malformed.
 		{"FROM {7+}\r\njürgen", " 1"}, {"FROM {13+}\r\nJÜRGEN GROSS", ""}, {"FROM {13+}\r\nJÜRGEN GROß", " 1"}, {"FROM =?utf-8", ""}, {"FROM encoded@EXAMPLE.org", " 1"},
@@ -855,7 +855,7 @@ func TestIMAPSearchMatchesTheAddressesOfAnAddressField(t *testing.T) {
 		{"FROM one@", " 6 7"}, {"FROM two", " 6"}, {"FROM three@example.org", " 6"}, {`FROM "one@example.org, two"`, ""}, {`FROM "org, <broken"`, " 7"}, {`FROM "broken (at"`, " 7"}, {"TO <@>", " 7"},
 		{"FROM example.org", " 1 2 3 4 5 6 7"}, {`HEADER From "(a comment"`, " 3"}, {"NOT FROM @", ""},
 	} {
-		expect(t, lines.succeed("SEARCH "+search.keys), "* SEARCH"+search.found)
+		expect(t, lines.sendAndRequireOK("SEARCH "+search.keys), "* SEARCH"+search.found)
 	}
 }
 
@@ -867,9 +867,9 @@ func TestIMAPSearchSelectsByEachKey(t *testing.T) {
 		"From: Other <other@example.net>\r\nTo: me@example.org\r\nCc: third@example.net\r\nBcc: hidden@example.net\r\nSubject: =?utf-8?q?Gr=C3=BC=C3=9Fe?=\r\nDate: Thu, 05 Mar 2026 23:30:00 -0500\r\n\r\nA second text with more bytes than the first one holds.\r\n",
 		"From: someone@example.com\r\nSubject: no date\r\n\r\nthird\r\n",
 	} {
-		lines.succeed(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 23:06:07 -0100\" {%d+}\r\n%s", []string{`\Seen \Answered`, `\Flagged $Label`, `\Deleted \Draft`}[index], index+10, len(content), content))
+		lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX (%s) \"%2d-Mar-2026 23:06:07 -0100\" {%d+}\r\n%s", []string{`\Seen \Answered`, `\Flagged $Label`, `\Deleted \Draft`}[index], index+10, len(content), content))
 	}
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("SELECT INBOX")
 	for _, search := range []struct{ keys, found string }{
 		{"ALL", " 1 2 3"}, {"ANSWERED", " 1"}, {"UNANSWERED", " 2 3"}, {"DELETED", " 3"}, {"UNDELETED", " 1 2"}, {"DRAFT", " 3"}, {"UNDRAFT", " 1 2"}, {"FLAGGED", " 2"}, {"UNFLAGGED", " 1 3"},
 		{"SEEN", " 1"}, {"UNSEEN", " 2 3"}, {"NEW", ""}, {"OLD", " 1 2 3"}, {"RECENT", ""}, {"KEYWORD $label", " 2"}, {"UNKEYWORD $Label", " 1 3"}, {"KEYWORD other", ""},
@@ -880,13 +880,13 @@ func TestIMAPSearchSelectsByEachKey(t *testing.T) {
 		{"2:3", " 2 3"}, {"*", " 3"}, {"2:* UNSEEN", " 2 3"}, {"UID 1,3", " 1 3"}, {"UID 3:*", " 3"}, {"NOT SEEN", " 2 3"}, {"NOT NOT SEEN", " 1"}, {"OR SEEN FLAGGED", " 1 2"}, {"OR SEEN OR FLAGGED DRAFT", " 1 2 3"},
 		{"(SEEN ANSWERED)", " 1"}, {"NOT (SEEN ANSWERED) (OR DRAFT FLAGGED)", " 2 3"}, {"OR (FROM someone UNSEEN) (SUBJECT test)", " 1 3"}, {"SEEN FLAGGED", ""}, {"7:9", ""},
 	} {
-		expect(t, lines.succeed("SEARCH "+search.keys), "* SEARCH"+search.found)
+		expect(t, lines.sendAndRequireOK("SEARCH "+search.keys), "* SEARCH"+search.found)
 	}
-	expect(t, lines.succeed("UID SEARCH UNSEEN"), "* SEARCH 2 3")
-	lines.succeed(`STORE 2 +FLAGS.SILENT (\Deleted)`)
-	lines.succeed("UID EXPUNGE 2")
-	expect(t, lines.succeed("SEARCH UID 3"), "* SEARCH 2")
-	expect(t, lines.succeed("UID SEARCH 2"), "* SEARCH 3")
+	expect(t, lines.sendAndRequireOK("UID SEARCH UNSEEN"), "* SEARCH 2 3")
+	lines.sendAndRequireOK(`STORE 2 +FLAGS.SILENT (\Deleted)`)
+	lines.sendAndRequireOK("UID EXPUNGE 2")
+	expect(t, lines.sendAndRequireOK("SEARCH UID 3"), "* SEARCH 2")
+	expect(t, lines.sendAndRequireOK("UID SEARCH 2"), "* SEARCH 3")
 	expect(t, lines.command("SEARCH CHARSET KOI8-R ALL"), "NO [BADCHARSET (US-ASCII UTF-8)] The server searches text in US-ASCII and in UTF-8.")
 	for _, malformed := range []string{
 		"SEARCH", "SEARCH OTHER", "SEARCH FROM", "SEARCH OR SEEN", "SEARCH NOT", "SEARCH ()", "SEARCH (SEEN", "SEARCH LARGER a", "SEARCH LARGER -1", "SEARCH BEFORE 2026-03-11", "SEARCH BEFORE 32-Mar-2026",
@@ -903,51 +903,51 @@ func TestIMAPSessionLearnsOfChangesFromOtherSessions(t *testing.T) {
 	for range 4 {
 		changing.appendMessage("INBOX", "", testMessage)
 	}
-	watching.succeed("SELECT INBOX")
-	changing.succeed("SELECT INBOX")
-	changing.succeed(`STORE 2,4 +FLAGS.SILENT (\Deleted)`)
-	changing.succeed("EXPUNGE")
-	changing.succeed(`STORE 1 +FLAGS.SILENT (\Flagged)`)
+	watching.sendAndRequireOK("SELECT INBOX")
+	changing.sendAndRequireOK("SELECT INBOX")
+	changing.sendAndRequireOK(`STORE 2,4 +FLAGS.SILENT (\Deleted)`)
+	changing.sendAndRequireOK("EXPUNGE")
+	changing.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Flagged)`)
 	inbox, _ := serving.store.existing("INBOX")
 	if _, err := inbox.deliver(strings.NewReader(testMessage), nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// FETCH, STORE, and SEARCH by sequence number report flags and arrivals and keep each number's message.
-	expect(t, watching.succeed("FETCH 4 UID"), `* 1 FETCH (UID 1 FLAGS (\Flagged))`, "* 5 EXISTS")
-	expect(t, watching.succeed("FETCH 2:5 (UID FLAGS)"), "* 3 FETCH (UID 3 FLAGS ())", "* 5 FETCH (UID 5 FLAGS ())")
-	expect(t, watching.succeed("SEARCH ALL"), "* SEARCH 1 3 5")
-	expect(t, watching.succeed(`STORE 2:3 +FLAGS ($Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 3 FETCH (UID 3 FLAGS ($Label))")
-	expect(t, watching.succeed("FETCH 2 BODY[]"))
-	expect(t, watching.succeed("NOOP"), "* 2 EXPUNGE", "* 3 EXPUNGE")
-	expect(t, watching.succeed("FETCH 1:* UID"), "* 1 FETCH (UID 1)", "* 2 FETCH (UID 3)", "* 3 FETCH (UID 5)")
-	expect(t, changing.succeed("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 2 FETCH (UID 3 FLAGS ($Label))", "* 3 EXISTS")
+	expect(t, watching.sendAndRequireOK("FETCH 4 UID"), `* 1 FETCH (UID 1 FLAGS (\Flagged))`, "* 5 EXISTS")
+	expect(t, watching.sendAndRequireOK("FETCH 2:5 (UID FLAGS)"), "* 3 FETCH (UID 3 FLAGS ())", "* 5 FETCH (UID 5 FLAGS ())")
+	expect(t, watching.sendAndRequireOK("SEARCH ALL"), "* SEARCH 1 3 5")
+	expect(t, watching.sendAndRequireOK(`STORE 2:3 +FLAGS ($Label)`), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 3 FETCH (UID 3 FLAGS ($Label))")
+	expect(t, watching.sendAndRequireOK("FETCH 2 BODY[]"))
+	expect(t, watching.sendAndRequireOK("NOOP"), "* 2 EXPUNGE", "* 3 EXPUNGE")
+	expect(t, watching.sendAndRequireOK("FETCH 1:* UID"), "* 1 FETCH (UID 1)", "* 2 FETCH (UID 3)", "* 3 FETCH (UID 5)")
+	expect(t, changing.sendAndRequireOK("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft $Label)`, "* 2 FETCH (UID 3 FLAGS ($Label))", "* 3 EXISTS")
 	// A command by UID reports the messages that are gone.
-	changing.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
-	changing.succeed("EXPUNGE")
-	expect(t, watching.succeed("UID FETCH 3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))", "* 1 EXPUNGE")
+	changing.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	changing.sendAndRequireOK("EXPUNGE")
+	expect(t, watching.sendAndRequireOK("UID FETCH 3 FLAGS"), "* 2 FETCH (UID 3 FLAGS ($Label))", "* 1 EXPUNGE")
 	// A silent STORE of flags that another session has changed since the last report leaves the report to come.
-	changing.succeed(`STORE 1 +FLAGS.SILENT (\Answered)`)
-	expect(t, watching.succeed(`STORE 1 +FLAGS.SILENT (\Seen)`), `* 1 FETCH (UID 3 FLAGS ($Label \Answered \Seen))`)
+	changing.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Answered)`)
+	expect(t, watching.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Seen)`), `* 1 FETCH (UID 3 FLAGS ($Label \Answered \Seen))`)
 	// A session keeps the view of a mailbox that another one deletes, and learns that each message is gone.
 	watching.appendMessage("Trash", "", testMessage)
-	watching.succeed("SELECT Trash")
-	changing.succeed("DELETE Trash")
-	expect(t, watching.succeed("NOOP"), "* 1 EXPUNGE")
-	expect(t, watching.succeed("NOOP"))
+	watching.sendAndRequireOK("SELECT Trash")
+	changing.sendAndRequireOK("DELETE Trash")
+	expect(t, watching.sendAndRequireOK("NOOP"), "* 1 EXPUNGE")
+	expect(t, watching.sendAndRequireOK("NOOP"))
 	// A mailbox keeps its sessions under a new name.
-	watching.succeed("SELECT Sent")
-	changing.succeed("RENAME Sent Posted")
+	watching.sendAndRequireOK("SELECT Sent")
+	changing.sendAndRequireOK("RENAME Sent Posted")
 	changing.appendMessage("Posted", "", testMessage)
-	expect(t, watching.succeed("NOOP"), "* 1 EXISTS")
-	expect(t, watching.succeed("FETCH 1 (BODY.PEEK[TEXT])"), "* 1 FETCH (BODY[TEXT] {17}\r\nA line of text.\r\n)")
+	expect(t, watching.sendAndRequireOK("NOOP"), "* 1 EXISTS")
+	expect(t, watching.sendAndRequireOK("FETCH 1 (BODY.PEEK[TEXT])"), "* 1 FETCH (BODY[TEXT] {17}\r\nA line of text.\r\n)")
 }
 
 func TestIMAPIdleReportsChangesAsTheyHappen(t *testing.T) {
 	serving, address, encryption := startIMAP(t)
 	idling, changing := loggedIn(t, address, encryption), loggedIn(t, address, encryption)
 	changing.appendMessage("INBOX", "", testMessage)
-	idling.succeed("SELECT INBOX")
-	changing.succeed("SELECT INBOX")
+	idling.sendAndRequireOK("SELECT INBOX")
+	changing.sendAndRequireOK("SELECT INBOX")
 	idle := func() {
 		t.Helper()
 		idling.send("i IDLE\r\n")
@@ -961,18 +961,18 @@ func TestIMAPIdleReportsChangesAsTheyHappen(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, []string{idling.response()}, "* 2 EXISTS")
-	changing.succeed(`STORE 1 +FLAGS.SILENT (\Deleted)`)
+	changing.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Deleted)`)
 	expect(t, []string{idling.response()}, `* 1 FETCH (UID 1 FLAGS (\Deleted))`)
-	changing.succeed("EXPUNGE")
+	changing.sendAndRequireOK("EXPUNGE")
 	expect(t, []string{idling.response()}, "* 1 EXPUNGE")
-	changing.succeed("MOVE 1 Trash")
+	changing.sendAndRequireOK("MOVE 1 Trash")
 	expect(t, []string{idling.response()}, "* 1 EXPUNGE")
 	idling.send("done\r\n")
 	expect(t, []string{idling.response()}, "i OK The server has stopped reporting.")
-	expect(t, idling.succeed("NOOP"))
+	expect(t, idling.sendAndRequireOK("NOOP"))
 	idling.answered("IDLE now", "BAD")
 	// A client may idle without a mailbox, and any line but DONE ends the connection.
-	idling.succeed("CLOSE")
+	idling.sendAndRequireOK("CLOSE")
 	idle()
 	idling.send("DONE\r\n")
 	expect(t, []string{idling.response()}, "i OK The server has stopped reporting.")
@@ -998,7 +998,7 @@ func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
 	for worker := range 6 {
 		group.Go(func() {
 			lines := loggedIn(t, address, encryption)
-			lines.succeed("SELECT " + []string{"INBOX", "Trash"}[worker%2])
+			lines.sendAndRequireOK("SELECT " + []string{"INBOX", "Trash"}[worker%2])
 			random := rand.New(rand.NewPCG(uint64(worker), 1))
 			for range 60 {
 				// A sequence number may be past the view by now, and the server then answers BAD.
@@ -1008,24 +1008,24 @@ func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
 				case 1:
 					lines.command(fmt.Sprintf(`STORE %d +FLAGS (\Deleted)`, 1+random.IntN(4)))
 				case 2:
-					lines.succeed("EXPUNGE")
+					lines.sendAndRequireOK("EXPUNGE")
 				case 3:
-					lines.succeed("UID FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (Subject)])")
+					lines.sendAndRequireOK("UID FETCH 1:* (FLAGS BODY.PEEK[HEADER.FIELDS (Subject)])")
 				case 4:
-					lines.succeed(fmt.Sprintf("UID COPY %d Trash", 1+random.IntN(40)))
+					lines.sendAndRequireOK(fmt.Sprintf("UID COPY %d Trash", 1+random.IntN(40)))
 				case 5:
-					lines.succeed(fmt.Sprintf("UID MOVE %d INBOX", 1+random.IntN(40)))
+					lines.sendAndRequireOK(fmt.Sprintf("UID MOVE %d INBOX", 1+random.IntN(40)))
 				case 6:
-					lines.succeed("UID SEARCH TEXT line UNDELETED")
+					lines.sendAndRequireOK("UID SEARCH TEXT line UNDELETED")
 				case 7:
-					lines.succeed(`UID STORE 1:* -FLAGS.SILENT (\Seen)`)
+					lines.sendAndRequireOK(`UID STORE 1:* -FLAGS.SILENT (\Seen)`)
 				case 8:
 					if _, err := inbox.deliver(strings.NewReader(testMessage), nil, time.Now()); err != nil {
 						t.Error(err)
 					}
 				}
 			}
-			lines.succeed("LOGOUT")
+			lines.sendAndRequireOK("LOGOUT")
 		})
 	}
 	group.Wait()
@@ -1060,12 +1060,12 @@ func BenchmarkIMAPMailboxOf5000Messages(b *testing.B) {
 		b.Fatalf("the mailbox holds %d messages, %v", len(inbox.state.Messages), err)
 	}
 	lines := loggedIn(b, address, encryption)
-	lines.succeed("SELECT INBOX")
+	lines.sendAndRequireOK("SELECT INBOX")
 	for _, command := range []string{"SELECT INBOX", "FETCH 1:* FLAGS", "UID FETCH 1:* (FLAGS RFC822.SIZE INTERNALDATE)", `STORE 2500 +FLAGS.SILENT (\Seen)`} {
 		b.Run(command, func(b *testing.B) {
 			// Every second STORE removes the flag that the one before it set, so each one writes the state file.
 			for turn := range b.N {
-				lines.succeed(strings.Replace(command, "+FLAGS", []string{"+FLAGS", "-FLAGS"}[turn%2], 1))
+				lines.sendAndRequireOK(strings.Replace(command, "+FLAGS", []string{"+FLAGS", "-FLAGS"}[turn%2], 1))
 			}
 		})
 	}
@@ -1136,21 +1136,21 @@ func TestIMAPAnswersWhatImaptestFound(t *testing.T) {
 	lines, other := loggedIn(t, address, encryption), loggedIn(t, address, encryption)
 	// A bracket without its closing one is a character of an atom.
 	lines.answered("SELECT !#$&'+,-.0123456789:;<=>?@^_`|[}", "NO")
-	expect(t, lines.succeed("LIST \"\" !#$&'+,-.0123456789:;<=>?@^_`|[}%*"))
+	expect(t, lines.sendAndRequireOK("LIST \"\" !#$&'+,-.0123456789:;<=>?@^_`|[}%*"))
 	// An ID command may hold 30 fields of 1,024 bytes each (RFC 2971 section 3.3).
-	lines.succeed("ID (" + strings.TrimSpace(strings.Repeat(`"name" "`+strings.Repeat("a", 1024)+`" `, 30)) + ")")
+	lines.sendAndRequireOK("ID (" + strings.TrimSpace(strings.Repeat(`"name" "`+strings.Repeat("a", 1024)+`" `, 30)) + ")")
 	// A FLAGS response names each keyword before the first message data that holds it.
 	lines.appendMessage("INBOX", "", "To: first: a@example.org, B <b@example.org>;, c@example.org, \"second: one\": ;\r\nCc: empty:;, comment: (alone) ;\r\nFrom: <@route.example:d@example.org>\r\n\r\n")
-	lines.succeed("SELECT INBOX")
-	other.succeed("SELECT INBOX")
-	expect(t, lines.succeed("STORE 1 +FLAGS (NIL $Label)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
-	expect(t, lines.succeed("STORE 1 +FLAGS ($Other)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label $Other)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label $Other))")
-	expect(t, lines.succeed("STORE 1 -FLAGS ($Other)"), "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
-	expect(t, other.succeed("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	lines.sendAndRequireOK("SELECT INBOX")
+	other.sendAndRequireOK("SELECT INBOX")
+	expect(t, lines.sendAndRequireOK("STORE 1 +FLAGS (NIL $Label)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	expect(t, lines.sendAndRequireOK("STORE 1 +FLAGS ($Other)"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label $Other)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label $Other))")
+	expect(t, lines.sendAndRequireOK("STORE 1 -FLAGS ($Other)"), "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
+	expect(t, other.sendAndRequireOK("NOOP"), `* FLAGS (\Answered \Flagged \Deleted \Seen \Draft NIL $Label)`, "* 1 FETCH (UID 1 FLAGS (NIL $Label))")
 	// A group of addresses is an entry with its name, its members, and an entry without a name (RFC 3501 section 7.4.2).
-	expect(t, lines.succeed("FETCH 1 ENVELOPE"), `* 1 FETCH (ENVELOPE (NIL NIL ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL NIL "first" NIL)(NIL NIL "a" "example.org")("B" NIL "b" "example.org")(NIL NIL NIL NIL)(NIL NIL "c" "example.org")(NIL NIL "second: one" NIL)(NIL NIL NIL NIL)) ((NIL NIL "empty" NIL)(NIL NIL NIL NIL)(NIL NIL "comment" NIL)(NIL NIL NIL NIL)) NIL NIL NIL))`)
+	expect(t, lines.sendAndRequireOK("FETCH 1 ENVELOPE"), `* 1 FETCH (ENVELOPE (NIL NIL ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL "@route.example" "d" "example.org")) ((NIL NIL "first" NIL)(NIL NIL "a" "example.org")("B" NIL "b" "example.org")(NIL NIL NIL NIL)(NIL NIL "c" "example.org")(NIL NIL "second: one" NIL)(NIL NIL NIL NIL)) ((NIL NIL "empty" NIL)(NIL NIL NIL NIL)(NIL NIL "comment" NIL)(NIL NIL NIL NIL)) NIL NIL NIL))`)
 	// LOGOUT reports nothing of the mailbox after its BYE.
-	other.succeed(`STORE 1 +FLAGS.SILENT (\Seen)`)
+	other.sendAndRequireOK(`STORE 1 +FLAGS.SILENT (\Seen)`)
 	expect(t, lines.command("LOGOUT"), "* BYE The server closes the connection.", "OK The session has ended.")
 }
 
@@ -1172,5 +1172,5 @@ func TestIMAPWithTLSEndedByAProxyGreetsInPlainText(t *testing.T) {
 	if greeting := lines.response(); !strings.HasPrefix(greeting, "* OK [CAPABILITY IMAP4rev1 ") {
 		t.Fatalf("the server greeted with %q", greeting)
 	}
-	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+	lines.sendAndRequireOK(`LOGIN ` + testUser + ` "` + testPassword + `"`)
 }
