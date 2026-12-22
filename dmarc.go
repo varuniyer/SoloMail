@@ -67,16 +67,16 @@ type dmarcLookup struct {
 
 // walk runs the DNS Tree Walk of RFC 9989 section 4.10 from the domain. It returns the answers
 // that hold a record, from the longest name to the shortest, and whether a lookup failed temporarily.
-func (l *dmarcLookup) walk(domain string) ([]dmarcAnswer, bool) {
+func (lookup *dmarcLookup) walk(domain string) ([]dmarcAnswer, bool) {
 	var published []dmarcAnswer
 	temporary := false
 	labels := strings.Split(domain, ".")
 	for len(labels) > 0 {
 		target := strings.Join(labels, ".")
-		answer, known := l.answers[target]
+		answer, known := lookup.answers[target]
 		if !known {
 			answer.domain = target
-			texts, err := l.lookupTXT("_dmarc." + target)
+			texts, err := lookup.lookupTXT("_dmarc." + target)
 			answer.temporary = err != nil && !notFound(err)
 			var records []dmarcRecord
 			for _, text := range texts {
@@ -87,7 +87,7 @@ func (l *dmarcLookup) walk(domain string) ([]dmarcAnswer, bool) {
 			if len(records) == 1 {
 				answer.record, answer.published = records[0], true
 			}
-			l.answers[target] = answer
+			lookup.answers[target] = answer
 		}
 		temporary = temporary || answer.temporary
 		if answer.published {
@@ -103,8 +103,8 @@ func (l *dmarcLookup) walk(domain string) ([]dmarcAnswer, bool) {
 
 // organizationalDomain returns the domain's Organizational Domain (section 4.10.2) and whether a
 // lookup failed temporarily, which leaves the domain open.
-func (l *dmarcLookup) organizationalDomain(domain string) (string, bool) {
-	published, temporary := l.walk(domain)
+func (lookup *dmarcLookup) organizationalDomain(domain string) (string, bool) {
+	published, temporary := lookup.walk(domain)
 	if len(published) == 0 {
 		return domain, temporary
 	}
@@ -118,9 +118,9 @@ func (l *dmarcLookup) organizationalDomain(domain string) (string, bool) {
 
 // policyRecord returns the record that applies to mail from the domain, with the policy for that
 // domain in its policy field (section 4.10.1), or a lookup's temporary failure.
-func (l *dmarcLookup) policyRecord(from string) (dmarcRecord, bool, bool) {
-	organizational, _ := l.organizationalDomain(from)
-	published, temporary := l.walk(from)
+func (lookup *dmarcLookup) policyRecord(from string) (dmarcRecord, bool, bool) {
+	organizational, _ := lookup.organizationalDomain(from)
+	published, temporary := lookup.walk(from)
 	if temporary || len(published) == 0 {
 		return dmarcRecord{}, false, temporary
 	}
@@ -138,15 +138,15 @@ func (l *dmarcLookup) policyRecord(from string) (dmarcRecord, bool, bool) {
 // aligned tells whether DMARC counts a check of the authenticated domain for the From domain: the
 // two are equal under strict alignment and share an Organizational Domain under relaxed alignment.
 // The second result reports a lookup that failed temporarily, which leaves the answer open.
-func (l *dmarcLookup) aligned(authenticated, from string, strict bool) (bool, bool) {
+func (lookup *dmarcLookup) aligned(authenticated, from string, strict bool) (bool, bool) {
 	if strict || authenticated == from {
 		return authenticated == from, false
 	}
-	organizational, temporary := l.organizationalDomain(from)
+	organizational, temporary := lookup.organizationalDomain(from)
 	if temporary || !strings.HasSuffix("."+authenticated, "."+organizational) {
 		return false, temporary
 	}
-	if ofAuthenticated, temporary := l.organizationalDomain(authenticated); temporary || ofAuthenticated != organizational {
+	if ofAuthenticated, temporary := lookup.organizationalDomain(authenticated); temporary || ofAuthenticated != organizational {
 		return false, temporary
 	}
 	return true, false

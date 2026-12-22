@@ -49,21 +49,21 @@ type authenticationReader struct {
 }
 
 // skipCFWS moves past white space and comments, which nest and hold quoted pairs (RFC 5322 section 3.2.2).
-func (r *authenticationReader) skipCFWS() {
+func (reader *authenticationReader) skipCFWS() {
 	depth := 0
 	for index := 0; ; index++ {
 		switch {
-		case index >= len(r.rest):
-			r.rest, r.wellFormed = "", r.wellFormed && depth == 0
+		case index >= len(reader.rest):
+			reader.rest, reader.wellFormed = "", reader.wellFormed && depth == 0
 			return
-		case r.rest[index] == '(':
+		case reader.rest[index] == '(':
 			depth++
-		case depth > 0 && r.rest[index] == ')':
+		case depth > 0 && reader.rest[index] == ')':
 			depth--
-		case depth > 0 && r.rest[index] == '\\':
+		case depth > 0 && reader.rest[index] == '\\':
 			index++
-		case depth == 0 && !strings.ContainsRune(" \t\r\n", rune(r.rest[index])):
-			r.rest = r.rest[index:]
+		case depth == 0 && !strings.ContainsRune(" \t\r\n", rune(reader.rest[index])):
+			reader.rest = reader.rest[index:]
 			return
 		}
 	}
@@ -71,20 +71,20 @@ func (r *authenticationReader) skipCFWS() {
 
 // take moves past the longest start of the rest that the pattern matches, which must hold a
 // character, and returns it.
-func (r *authenticationReader) take(pattern *regexp.Regexp) string {
-	taken := pattern.FindString(r.rest)
-	r.rest, r.wellFormed = r.rest[len(taken):], r.wellFormed && taken != ""
+func (reader *authenticationReader) take(pattern *regexp.Regexp) string {
+	taken := pattern.FindString(reader.rest)
+	reader.rest, reader.wellFormed = reader.rest[len(taken):], reader.wellFormed && taken != ""
 	return taken
 }
 
 // follows tells whether the character comes next, between any white space and comments, and
 // moves past all of them where it does.
-func (r *authenticationReader) follows(character string) bool {
-	r.skipCFWS()
-	rest, found := strings.CutPrefix(r.rest, character)
+func (reader *authenticationReader) follows(character string) bool {
+	reader.skipCFWS()
+	rest, found := strings.CutPrefix(reader.rest, character)
 	if found {
-		r.rest = rest
-		r.skipCFWS()
+		reader.rest = rest
+		reader.skipCFWS()
 	}
 	return found
 }
@@ -93,8 +93,8 @@ var authenticationKeyword = regexp.MustCompile(`^[A-Za-z0-9-]+`)
 
 // value takes a token or a quoted string, or an address around an "@" as a property may hold it,
 // and returns it without the quotes and the backslashes of a quoted string.
-func (r *authenticationReader) value() string {
-	taken := r.take(regexp.MustCompile("^(\"([^\"\\\\\r\n]|\\\\.)*\"|[" + tokenCharacters + "@]+)"))
+func (reader *authenticationReader) value() string {
+	taken := reader.take(regexp.MustCompile("^(\"([^\"\\\\\r\n]|\\\\.)*\"|[" + tokenCharacters + "@]+)"))
 	if unquoted, quoted := strings.CutPrefix(taken, `"`); quoted {
 		return regexp.MustCompile(`\\(.)`).ReplaceAllString(unquoted[:len(unquoted)-1], "$1")
 	}

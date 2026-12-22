@@ -53,9 +53,9 @@ func accountOf(user, passwordHash string) (account, error) {
 
 // authenticates tells whether the name and the password are the account's. It derives the
 // password's key for every name, so a wrong name takes as long to refuse as a wrong password.
-func (a account) authenticates(user, password string) bool {
-	key, err := pbkdf2.Key(sha256.New, password, a.salt, a.iterations, len(a.key))
-	return subtle.ConstantTimeCompare([]byte(user), []byte(a.user)) == 1 && err == nil && subtle.ConstantTimeCompare(key, a.key) == 1
+func (loginAccount account) authenticates(user, password string) bool {
+	key, err := pbkdf2.Key(sha256.New, password, loginAccount.salt, loginAccount.iterations, len(loginAccount.key))
+	return subtle.ConstantTimeCompare([]byte(user), []byte(loginAccount.user)) == 1 && err == nil && subtle.ConstantTimeCompare(key, loginAccount.key) == 1
 }
 
 // A submission gives each connection of the submission listener a session that signs and queues
@@ -66,8 +66,8 @@ type submission struct {
 	queue      *queue
 }
 
-func (s *submission) newSession(connection *serverConnection) session {
-	return &submissionSession{submission: s, connection: connection}
+func (submissionServer *submission) newSession(connection *serverConnection) session {
+	return &submissionSession{submission: submissionServer, connection: connection}
 }
 
 // A submissionSession's envelope is that of the message in progress.
@@ -77,26 +77,26 @@ type submissionSession struct {
 	envelope   envelope
 }
 
-func (s *submissionSession) mail(sender string) *reply {
-	if !s.connection.authenticated {
+func (clientSession *submissionSession) mail(sender string) *reply {
+	if !clientSession.connection.authenticated {
 		return &reply{530, "5.7.0 This server takes a message only after AUTH."}
 	}
-	if !accepted(s.recipients, sender) {
+	if !accepted(clientSession.recipients, sender) {
 		return &reply{550, "5.7.1 The MAIL FROM address must be one that this server accepts mail for."}
 	}
-	s.envelope = envelope{Sender: sender}
+	clientSession.envelope = envelope{Sender: sender}
 	return nil
 }
 
-func (s *submissionSession) rcpt(recipient string) *reply {
-	s.envelope.Recipients = append(s.envelope.Recipients, recipient)
+func (clientSession *submissionSession) rcpt(recipient string) *reply {
+	clientSession.envelope.Recipients = append(clientSession.envelope.Recipients, recipient)
 	return nil
 }
 
 // data answers after the disk holds the message under a Received header and a DKIM signature in a
 // file of the queue and then the envelope in a file of the same name. The envelope's file makes
 // the two a queued message, so it takes its name last. A value in added then asks for an attempt.
-func (s *submissionSession) data(content []byte) *reply {
+func (clientSession *submissionSession) data(content []byte) *reply {
 	// A bare CR or LF would reach the relay, where a server that takes one for a line's end could
 	// read the rest of this message as commands.
 	if bytes.ContainsAny(bytes.ReplaceAll(content, []byte("\r\n"), nil), "\r\n") {
@@ -107,11 +107,11 @@ func (s *submissionSession) data(content []byte) *reply {
 	if !found {
 		return fromRefusal
 	}
-	if !accepted(s.recipients, from) {
+	if !accepted(clientSession.recipients, from) {
 		return &reply{550, "5.7.1 The From header's address must be one that this server accepts mail for."}
 	}
-	state := s.connection.tlsState
-	signatureField, err := s.signer.signatureField(fields, afterHeader, time.Now())
+	state := clientSession.connection.tlsState
+	signatureField, err := clientSession.signer.signatureField(fields, afterHeader, time.Now())
 	// A proxy that ended the TLS leaves the connection without a version and a cipher suite to name.
 	encryption := ""
 	if state.Version != 0 {
@@ -119,14 +119,14 @@ func (s *submissionSession) data(content []byte) *reply {
 	}
 	var messageFile *os.File
 	if err == nil {
-		messageFile, err = os.CreateTemp(s.queue.directory, "*.message")
+		messageFile, err = os.CreateTemp(clientSession.queue.directory, "*.message")
 	}
 	if err == nil {
 		err = writeAndSync(messageFile, io.MultiReader(strings.NewReader(fmt.Sprintf("Received: by %s with ESMTPSA%s; %s\r\n",
-			s.queue.hostname, encryption, time.Now().Format(time.RFC1123Z))+signatureField), bytes.NewReader(content)))
+			clientSession.queue.hostname, encryption, time.Now().Format(time.RFC1123Z))+signatureField), bytes.NewReader(content)))
 		if err == nil {
-			s.envelope.Queued = s.queue.now()
-			err = saveJSON(strings.TrimSuffix(messageFile.Name(), ".message")+".envelope", s.envelope)
+			clientSession.envelope.Queued = clientSession.queue.now()
+			err = saveJSON(strings.TrimSuffix(messageFile.Name(), ".message")+".envelope", clientSession.envelope)
 		}
 		if err != nil {
 			os.Remove(messageFile.Name())
@@ -137,12 +137,12 @@ func (s *submissionSession) data(content []byte) *reply {
 		return storeFailure
 	}
 	select {
-	case s.queue.added <- struct{}{}:
+	case clientSession.queue.added <- struct{}{}:
 	default:
 	}
 	return nil
 }
 
-func (s *submissionSession) reset() {
-	s.envelope = envelope{}
+func (clientSession *submissionSession) reset() {
+	clientSession.envelope = envelope{}
 }
