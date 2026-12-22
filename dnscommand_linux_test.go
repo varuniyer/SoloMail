@@ -59,7 +59,7 @@ func TestMain(m *testing.M) {
 
 // dnsArguments returns the arguments of "solomail dns" for mail.example.org, example.org, and
 // example.net with the server at 127.0.0.1, and the DKIM record of the key that it writes to a file.
-func dnsArguments(t *testing.T, management desec) (arguments []string, dkimRecord string) {
+func dnsArguments(t *testing.T, managementClient desec) (arguments []string, dkimRecord string) {
 	public, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -73,18 +73,18 @@ func dnsArguments(t *testing.T, management desec) (arguments []string, dkimRecor
 		t.Fatal(err)
 	}
 	return []string{"-hostname", "mail.example.org", "-domains", "example.org,example.net", "-address", "127.0.0.1", "-spf", "v=spf1 include:spf.example.com -all",
-		"-dkim-selector", "selector", "-dkim-public-key", keyFile, "-desec-api", management.api}, "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(public)
+		"-dkim-selector", "selector", "-dkim-public-key", keyFile, "-desec-api", managementClient.api}, "v=DKIM1; k=ed25519; p=" + base64.StdEncoding.EncodeToString(public)
 }
 
 // runDNS runs the command in the test's process with the management secret typed at a
 // pseudo-terminal, and returns what the command printed to its output.
-func runDNS(t *testing.T, management desec, arguments []string) (string, error) {
+func runDNS(t *testing.T, managementClient desec, arguments []string) (string, error) {
 	terminal, person := openTerminal(t)
-	if _, err := person.WriteString(management.token + "\n"); err != nil {
+	if _, err := person.WriteString(managementClient.token + "\n"); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err := dnsCommand(context.Background(), arguments, terminal, &output, management.client.Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	err := dnsCommand(context.Background(), arguments, terminal, &output, managementClient.client.Transport.(*http.Transport).TLSClientConfig.RootCAs)
 	return output.String(), err
 }
 
@@ -106,11 +106,11 @@ func records(account *fakeDesec, zone, subname, rrsetType string) []string {
 }
 
 func TestDNSCommandWritesTheRecordsAndCreatesTheServersToken(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	// The TXT RRset of example.org holds another service's record and an SPF record of an earlier setup.
 	account.zones["example.org"] = []desecRRset{{"", "TXT", 7200, []string{`"verification-of-a-service=1"`, `"v=spf1 -all"`}}}
-	arguments, dkimRecord := dnsArguments(t, management)
-	printed, err := runDNS(t, management, arguments)
+	arguments, dkimRecord := dnsArguments(t, managementClient)
+	printed, err := runDNS(t, managementClient, arguments)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestDNSCommandWritesTheRecordsAndCreatesTheServersToken(t *testing.T) {
 	}
 
 	// The server's token writes its two RRsets from the server's address and no other RRset.
-	server := desec{management.api, strings.TrimSuffix(printed, "\n"), management.client}
+	server := desec{managementClient.api, strings.TrimSuffix(printed, "\n"), managementClient.client}
 	if created := account.tokens[1]; created.Secret != server.token || created.Name != "solomail mail.example.org" || !slices.Equal(created.AllowedSubnets, []string{"127.0.0.1/32"}) ||
 		created.MaxAge != nil || len(created.policies) != 3 || created.policies[0].PermWrite {
 		t.Fatalf("the server's token = %+v, and the command printed %q", created, printed)
@@ -176,21 +176,21 @@ func TestDNSCommandWritesTheRecordsAndCreatesTheServersToken(t *testing.T) {
 
 	// A second run with the same flags changes nothing and prints nothing.
 	account.changes = nil
-	printed, err = runDNS(t, management, arguments)
+	printed, err = runDNS(t, managementClient, arguments)
 	if err != nil || printed != "" || len(account.changes) != 0 {
 		t.Errorf("the second run printed %q and made the changes %v, %v", printed, account.changes, err)
 	}
 }
 
 func TestDNSCommandWritesOnlyWhatAChangedFlagChanges(t *testing.T) {
-	account, management := startDesec(t)
-	arguments, _ := dnsArguments(t, management)
-	if _, err := runDNS(t, management, arguments); err != nil {
+	account, managementClient := startDesec(t)
+	arguments, _ := dnsArguments(t, managementClient)
+	if _, err := runDNS(t, managementClient, arguments); err != nil {
 		t.Fatal(err)
 	}
 	account.changes, account.removed = nil, nil
 	// A new max_age changes the policy and so the id in each domain's _mta-sts record.
-	printed, err := runDNS(t, management, append(arguments, "-mta-sts-max-age", "86400"))
+	printed, err := runDNS(t, managementClient, append(arguments, "-mta-sts-max-age", "86400"))
 	if err != nil || printed != "" {
 		t.Fatalf("the run printed %q, %v", printed, err)
 	}
@@ -204,7 +204,7 @@ func TestDNSCommandWritesOnlyWhatAChangedFlagChanges(t *testing.T) {
 
 	// A new address changes each mta-sts address record and the server's token, which the run replaces.
 	account.changes, account.removed = nil, nil
-	printed, err = runDNS(t, management, append(arguments, "-mta-sts-max-age", "86400", "-address", "2001:db8::1"))
+	printed, err = runDNS(t, managementClient, append(arguments, "-mta-sts-max-age", "86400", "-address", "2001:db8::1"))
 	if err != nil || printed != "secret-of-token-"+strconv.Itoa(account.tokensCreated)+"\n" {
 		t.Fatalf("the run printed %q, %v", printed, err)
 	}
@@ -218,17 +218,17 @@ func TestDNSCommandWritesOnlyWhatAChangedFlagChanges(t *testing.T) {
 }
 
 func TestDNSCommandDeletesATokenThatAKilledRunLeft(t *testing.T) {
-	account, management := startDesec(t)
-	arguments, _ := dnsArguments(t, management)
-	if _, err := runDNS(t, management, arguments); err != nil {
+	account, managementClient := startDesec(t)
+	arguments, _ := dnsArguments(t, managementClient)
+	if _, err := runDNS(t, managementClient, arguments); err != nil {
 		t.Fatal(err)
 	}
-	left, err := management.createToken(context.Background(), desecToken{Name: runTokenName}, nil)
+	left, err := managementClient.createToken(context.Background(), desecToken{Name: runTokenName}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	account.changes = nil
-	if _, err := runDNS(t, management, arguments); err != nil {
+	if _, err := runDNS(t, managementClient, arguments); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"DELETE /api/v1/auth/tokens/" + left.ID + "/ under management"}; !slices.Equal(account.changes, want) {
@@ -237,14 +237,14 @@ func TestDNSCommandDeletesATokenThatAKilledRunLeft(t *testing.T) {
 }
 
 func TestDNSCommandRefusesStandardInputOtherThanATerminal(t *testing.T) {
-	account, management := startDesec(t)
-	arguments, _ := dnsArguments(t, management)
+	account, managementClient := startDesec(t)
+	arguments, _ := dnsArguments(t, managementClient)
 	reading, writing, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer reading.Close()
-	writing.WriteString(management.token + "\n")
+	writing.WriteString(managementClient.token + "\n")
 	writing.Close()
 	if err := dnsCommand(context.Background(), arguments, reading, &bytes.Buffer{}, nil); err == nil || !strings.Contains(err.Error(), "terminal") {
 		t.Errorf("dnsCommand with a pipe as its terminal: %v", err)
@@ -259,11 +259,11 @@ func TestDNSCommandRefusesStandardInputOtherThanATerminal(t *testing.T) {
 
 // startDNSProcess starts "solomail dns" in a process of its own whose standard input is a
 // pseudo-terminal, and returns the process, the person's side, and the directory that it runs in.
-func startDNSProcess(t *testing.T, account *fakeDesec, management desec) (*exec.Cmd, *os.File, string) {
-	arguments, _ := dnsArguments(t, management)
+func startDNSProcess(t *testing.T, account *fakeDesec, managementClient desec) (*exec.Cmd, *os.File, string) {
+	arguments, _ := dnsArguments(t, managementClient)
 	directory := t.TempDir()
 	// SSL_CERT_FILE names the roots that Go trusts, so the process verifies the fake's certificate.
-	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(management.api, "https://"), "/api/v1"), management.client.Transport.(*http.Transport).TLSClientConfig)
+	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.api, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,8 +280,8 @@ func startDNSProcess(t *testing.T, account *fakeDesec, management desec) (*exec.
 }
 
 func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing.T) {
-	account, management := startDesec(t)
-	command, person, directory := startDNSProcess(t, account, management)
+	account, managementClient := startDesec(t)
+	command, person, directory := startDNSProcess(t, account, managementClient)
 	// The fake holds the run's first write, so the process waits there with both secrets in its memory.
 	reached, release := make(chan struct{}), make(chan struct{})
 	account.before = func(request *http.Request) {
@@ -294,7 +294,7 @@ func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := person.WriteString(management.token + "\n"); err != nil {
+	if _, err := person.WriteString(managementClient.token + "\n"); err != nil {
 		t.Fatal(err)
 	}
 	<-reached
@@ -305,7 +305,7 @@ func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing
 		t.Fatalf("the newest token is %q", run.Name)
 	}
 	holdsSecret := func(content []byte) bool {
-		return bytes.Contains(content, []byte(management.token)) || bytes.Contains(content, []byte(run.Secret))
+		return bytes.Contains(content, []byte(managementClient.token)) || bytes.Contains(content, []byte(run.Secret))
 	}
 	for _, name := range []string{"cmdline", "environ"} {
 		content, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(command.Process.Pid), name))
@@ -334,8 +334,8 @@ func TestDNSCommandKeepsItsSecretsInMemoryAndDeletesItsTokenOnASignal(t *testing
 }
 
 func TestDNSCommandTurnsTheEchoOnAgainOnASignal(t *testing.T) {
-	account, management := startDesec(t)
-	command, person, _ := startDNSProcess(t, account, management)
+	account, managementClient := startDesec(t)
+	command, person, _ := startDNSProcess(t, account, managementClient)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -361,8 +361,8 @@ func TestDNSCommandPublishesDKIMKeysThatVerifyASignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []crypto.Signer{rsaKey, ed25519Key} {
-		account, management := startDesec(t)
-		arguments, _ := dnsArguments(t, management)
+		account, managementClient := startDesec(t)
+		arguments, _ := dnsArguments(t, managementClient)
 		encoded, err := x509.MarshalPKIXPublicKey(key.Public())
 		if err != nil {
 			t.Fatal(err)
@@ -371,7 +371,7 @@ func TestDNSCommandPublishesDKIMKeysThatVerifyASignature(t *testing.T) {
 		if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: encoded}), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := runDNS(t, management, append(arguments, "-dkim-public-key", keyFile)); err != nil {
+		if _, err := runDNS(t, managementClient, append(arguments, "-dkim-public-key", keyFile)); err != nil {
 			t.Fatal(err)
 		}
 		// The verifier reads the key from the record that the fake account holds for the selector.

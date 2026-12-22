@@ -140,7 +140,7 @@ func startSubmission(t *testing.T) *submissionServers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	served := &submissionServers{fakeRelay: &fakeRelay{}, clock: time.Now()}
+	startedServers := &submissionServers{fakeRelay: &fakeRelay{}, clock: time.Now()}
 	var listeners [2]net.Listener
 	var pools [2]*x509.CertPool
 	for index := range listeners {
@@ -154,36 +154,36 @@ func startSubmission(t *testing.T) *submissionServers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	served.queue, err = openQueue(filepath.Join(data.directory, queueName), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1], timeout: timeout}, serverName, data)
+	startedServers.queue, err = openQueue(filepath.Join(data.directory, queueName), relay{address: listeners[1].Addr().String(), user: relayUser, password: relayPassword, roots: pools[1], timeout: timeout}, serverName, data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	served.queue.now = func() time.Time { return served.clock }
+	startedServers.queue.now = func() time.Time { return startedServers.clock }
 	key, record := signingKey(t)
 	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account,
-		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signer: dkimSigner{"example.org", "selector", key}, queue: served.queue}).newSession}
+		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signer: dkimSigner{"example.org", "selector", key}, queue: startedServers.queue}).newSession}
 	go serving.serve(listeners[0])
 	t.Cleanup(func() { listeners[0].Close() })
-	relaying := smtp.NewServer(served.fakeRelay)
+	relaying := smtp.NewServer(startedServers.fakeRelay)
 	relaying.Domain = serverName
 	relaying.MaxMessageBytes = messageBytes
 	relaying.ReadTimeout = timeout
 	go relaying.Serve(listeners[1])
 	t.Cleanup(func() { relaying.Close() })
-	served.address = listeners[0].Addr().String()
-	served.encryption = &tls.Config{RootCAs: pools[0], ServerName: "127.0.0.1"}
-	served.resolver = fakeResolver{records: map[string][]string{"selector._domainkey.example.org": {record}}}
-	return served
+	startedServers.address = listeners[0].Addr().String()
+	startedServers.encryption = &tls.Config{RootCAs: pools[0], ServerName: "127.0.0.1"}
+	startedServers.resolver = fakeResolver{records: map[string][]string{"selector._domainkey.example.org": {record}}}
+	return startedServers
 }
 
 // connectSubmission returns a connection to the submission listener that gave the HELO name
 // client.example and logged in as the test's user.
-func connectSubmission(t *testing.T, served *submissionServers) *client.Client {
-	dialed, err := tls.Dial("tcp", served.address, served.encryption)
+func connectSubmission(t *testing.T, startedServers *submissionServers) *client.Client {
+	dialed, err := tls.Dial("tcp", startedServers.address, startedServers.encryption)
 	if err != nil {
 		t.Fatal(err)
 	}
-	connection, err := client.NewClient(dialed, served.encryption.ServerName)
+	connection, err := client.NewClient(dialed, startedServers.encryption.ServerName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func connectSubmission(t *testing.T, served *submissionServers) *client.Client {
 	if err := connection.Hello("client.example"); err != nil {
 		t.Fatal(err)
 	}
-	if err := connection.Auth(client.PlainAuth("", testUser, testPassword, served.encryption.ServerName)); err != nil {
+	if err := connection.Auth(client.PlainAuth("", testUser, testPassword, startedServers.encryption.ServerName)); err != nil {
 		t.Fatal(err)
 	}
 	return connection
@@ -211,8 +211,8 @@ func fileNames(t *testing.T, directory string) []string {
 }
 
 func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
-	served := startSubmission(t)
-	connection := connectSubmission(t, served)
+	startedServers := startSubmission(t)
+	connection := connectSubmission(t, startedServers)
 	if offered, mechanisms := connection.Extension("AUTH"); !offered || mechanisms != "PLAIN" {
 		t.Errorf("the listener offers AUTH %q, %v", mechanisms, offered)
 	}
@@ -225,20 +225,20 @@ func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
 	if code := send(t, connection, "me@example.org", recipients, message); code != 250 {
 		t.Fatalf("the listener answered %d", code)
 	}
-	names := fileNames(t, served.queue.directory)
+	names := fileNames(t, startedServers.queue.directory)
 	name, isEnvelope := strings.CutSuffix(names[0], ".envelope")
 	if len(names) != 2 || !isEnvelope || names[1] != name+".message" {
 		t.Fatalf("the queue holds %v", names)
 	}
-	encoded, err := os.ReadFile(filepath.Join(served.queue.directory, names[0]))
+	encoded, err := os.ReadFile(filepath.Join(startedServers.queue.directory, names[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var queued envelope
-	if err := json.Unmarshal(encoded, &queued); err != nil || queued.Sender != "me@example.org" || !slices.Equal(queued.Recipients, recipients) || !queued.Queued.Equal(served.clock) {
+	if err := json.Unmarshal(encoded, &queued); err != nil || queued.Sender != "me@example.org" || !slices.Equal(queued.Recipients, recipients) || !queued.Queued.Equal(startedServers.clock) {
 		t.Errorf("the envelope holds %s, %v", encoded, err)
 	}
-	content, err := os.ReadFile(filepath.Join(served.queue.directory, names[1]))
+	content, err := os.ReadFile(filepath.Join(startedServers.queue.directory, names[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestSubmittedMessageIsQueuedBeforeTheReply(t *testing.T) {
 }
 
 func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
-	served := startSubmission(t)
+	startedServers := startSubmission(t)
 	for _, login := range []struct{ identity, user, password string }{
 		{"", testUser, testPassword},
 		{"", testUser, "another password"},
@@ -268,7 +268,7 @@ func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
 		{"", testUser, ""},
 	} {
 		// go-smtp's client keeps the connection after a refused login, so MAIL can follow on it.
-		connection, err := smtp.DialTLS(served.address, served.encryption)
+		connection, err := smtp.DialTLS(startedServers.address, startedServers.encryption)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,14 +294,14 @@ func TestSubmissionTakesTheAccountsLoginAlone(t *testing.T) {
 			t.Errorf("MAIL after the login %+v got %v", login, err)
 		}
 	}
-	if names := fileNames(t, served.queue.directory); len(names) != 0 {
+	if names := fileNames(t, startedServers.queue.directory); len(names) != 0 {
 		t.Errorf("the queue holds %v", names)
 	}
 }
 
 func TestSubmissionTakesSolomailsOwnSendersAlone(t *testing.T) {
-	served := startSubmission(t)
-	connection := connectSubmission(t, served)
+	startedServers := startSubmission(t)
+	connection := connectSubmission(t, startedServers)
 	for _, submitted := range []struct {
 		sender string
 		from   string
@@ -321,15 +321,15 @@ func TestSubmissionTakesSolomailsOwnSendersAlone(t *testing.T) {
 		if code := send(t, connection, submitted.sender, []string{"someone@example.com"}, submitted.from+"To: someone@example.com\r\n\r\nA line of text.\r\n"); code != submitted.code {
 			t.Errorf("the listener answered %d to MAIL FROM %q with %q", code, submitted.sender, submitted.from)
 		}
-		if names := fileNames(t, served.queue.directory); (len(names) == 2) != (submitted.code == 250) {
+		if names := fileNames(t, startedServers.queue.directory); (len(names) == 2) != (submitted.code == 250) {
 			t.Errorf("after MAIL FROM %q with %q the queue holds %v", submitted.sender, submitted.from, names)
 		}
 	}
 }
 
 func TestSubmissionListenerSpeaksTLSFromTheFirstByte(t *testing.T) {
-	served := startSubmission(t)
-	connection, err := net.Dial("tcp", served.address)
+	startedServers := startSubmission(t)
+	connection, err := net.Dial("tcp", startedServers.address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,17 +355,17 @@ func verified(t *testing.T, resolver fakeResolver, message []byte) *dkim.Verific
 }
 
 func TestSubmittedMessageIsSigned(t *testing.T) {
-	served := startSubmission(t)
+	startedServers := startSubmission(t)
 	message := "From: Me <me@example.org>\r\nTo: someone@example.com\r\nCc: other@example.com\r\nSubject: signed\r\nDate: Sat, 19 Dec 2026 10:00:00 +0000\r\n" +
 		"Message-ID: <1@example.org>\r\nX-Unsigned: first\r\n\r\nA line of text.\r\n"
-	if code := send(t, connectSubmission(t, served), "me@example.org", []string{"someone@example.com"}, message); code != 250 {
+	if code := send(t, connectSubmission(t, startedServers), "me@example.org", []string{"someone@example.com"}, message); code != 250 {
 		t.Fatalf("the listener answered %d", code)
 	}
-	content, err := os.ReadFile(filepath.Join(served.queue.directory, fileNames(t, served.queue.directory)[1]))
+	content, err := os.ReadFile(filepath.Join(startedServers.queue.directory, fileNames(t, startedServers.queue.directory)[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verification := verified(t, served.resolver, content)
+	verification := verified(t, startedServers.resolver, content)
 	if verification.Err != nil || verification.Domain != "example.org" {
 		t.Errorf("the signature of %s verifies with %v", verification.Domain, verification.Err)
 	}
@@ -384,7 +384,7 @@ func TestSubmittedMessageIsSigned(t *testing.T) {
 		strings.Replace(string(content), "From: Me <me@example.org>", "From: another@example.com\r\nFrom: Me <me@example.org>", 1): false,
 		strings.Replace(string(content), "Subject: signed", "Reply-To: another@example.com\r\nSubject: signed", 1):                 false,
 	} {
-		if err := verified(t, served.resolver, []byte(changed)).Err; (err == nil) != verifies {
+		if err := verified(t, startedServers.resolver, []byte(changed)).Err; (err == nil) != verifies {
 			t.Errorf("the signature verifies with %v on %q", err, changed)
 		}
 	}

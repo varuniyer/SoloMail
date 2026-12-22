@@ -253,7 +253,7 @@ func TestPipelinedCommandsGetTheirRepliesInOrder(t *testing.T) {
 }
 
 func TestAuthTakesItsResponseOnALineOfItsOwn(t *testing.T) {
-	served := startSubmission(t)
+	startedServers := startSubmission(t)
 	login := base64.StdEncoding.EncodeToString([]byte("\x00" + testUser + "\x00" + testPassword))
 	for _, attempt := range []struct {
 		lines []string
@@ -264,7 +264,7 @@ func TestAuthTakesItsResponseOnALineOfItsOwn(t *testing.T) {
 		{[]string{"AUTH LOGIN", "AUTH", "auth plain " + login, "AUTH PLAIN " + login}, []int{504, 504, 235, 503}},
 		{[]string{"MAIL FROM:<me@example.org> AUTH=<>", "AUTH PLAIN " + login, "MAIL FROM:<me@example.org> AUTH=me@example.org BODY=7BIT"}, []int{530, 235, 250}},
 	} {
-		dialed, err := tls.Dial("tcp", served.address, served.encryption)
+		dialed, err := tls.Dial("tcp", startedServers.address, startedServers.encryption)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,8 +283,8 @@ func TestAuthTakesItsResponseOnALineOfItsOwn(t *testing.T) {
 }
 
 func TestSubmissionRefusesABareLineBreak(t *testing.T) {
-	served := startSubmission(t)
-	dialed, err := tls.Dial("tcp", served.address, served.encryption)
+	startedServers := startSubmission(t)
+	dialed, err := tls.Dial("tcp", startedServers.address, startedServers.encryption)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestSubmissionRefusesABareLineBreak(t *testing.T) {
 		sendLineExpectingCode(t, text, "DATA", 354)
 		sendLineExpectingCode(t, text, "From: me@example.org\r\n\r\n"+body+".", code)
 	}
-	if names := fileNames(t, served.queue.directory); len(names) != 2 {
+	if names := fileNames(t, startedServers.queue.directory); len(names) != 2 {
 		t.Errorf("the queue holds %v", names)
 	}
 }

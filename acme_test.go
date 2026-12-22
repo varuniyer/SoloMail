@@ -104,11 +104,11 @@ func TestACMERefusesHostileAnswers(t *testing.T) {
 		}, "https://"},
 		{"a directory that never answers", func(http.ResponseWriter, *http.Request) { <-release }, "Timeout"},
 	} {
-		served := httptest.NewTLSServer(test.handler)
-		t.Cleanup(served.Close)
+		testServer := httptest.NewTLSServer(test.handler)
+		t.Cleanup(testServer.Close)
 		roots := x509.NewCertPool()
-		roots.AddCert(served.Certificate())
-		client := newACMEClient(t, served.URL, roots)
+		roots.AddCert(testServer.Certificate())
+		client := newACMEClient(t, testServer.URL, roots)
 		client.client.Timeout = 200 * time.Millisecond
 		present := func(context.Context, string, map[string]string) (string, func(), error) {
 			t.Errorf("%s led to a challenge", test.name)

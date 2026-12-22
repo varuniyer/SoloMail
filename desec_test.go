@@ -20,20 +20,20 @@ const managementSecret = "secret-of-the-management-token"
 func startDesec(t *testing.T) (*fakeDesec, desec) {
 	account := &fakeDesec{zones: map[string][]desecRRset{"example.org": nil, "example.net": nil}, now: time.Now}
 	account.tokens = []*fakeToken{{desecToken: desecToken{ID: "management", Name: "management", AllowedSubnets: everyAddress, Secret: managementSecret}, manages: true}}
-	served := httptest.NewTLSServer(account)
-	t.Cleanup(served.Close)
+	testServer := httptest.NewTLSServer(account)
+	t.Cleanup(testServer.Close)
 	roots := x509.NewCertPool()
-	roots.AddCert(served.Certificate())
-	return account, desec{served.URL + "/api/v1", managementSecret, httpsClient(roots)}
+	roots.AddCert(testServer.Certificate())
+	return account, desec{testServer.URL + "/api/v1", managementSecret, httpsClient(roots)}
 }
 
 // serveDesecAnswer serves the handler in deSEC's place and returns a client for it.
 func serveDesecAnswer(t *testing.T, handler http.HandlerFunc) desec {
-	served := httptest.NewTLSServer(handler)
-	t.Cleanup(served.Close)
+	testServer := httptest.NewTLSServer(handler)
+	t.Cleanup(testServer.Close)
 	roots := x509.NewCertPool()
-	roots.AddCert(served.Certificate())
-	return desec{served.URL, managementSecret, httpsClient(roots)}
+	roots.AddCert(testServer.Certificate())
+	return desec{testServer.URL, managementSecret, httpsClient(roots)}
 }
 
 func TestZoneOf(t *testing.T) {
@@ -56,29 +56,29 @@ func TestZoneOf(t *testing.T) {
 }
 
 func TestDesecReadsAndWritesRRsets(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	ctx := context.Background()
-	zones, err := management.zones(ctx)
+	zones, err := managementClient.zones(ctx)
 	slices.Sort(zones)
 	if err != nil || !slices.Equal(zones, []string{"example.net", "example.org"}) {
 		t.Fatalf("zones = %v, %v", zones, err)
 	}
 	written := desecRRset{"mail", "A", recordTTL, []string{"192.0.2.1"}}
-	if err := management.write(ctx, "example.org", []desecRRset{written, {"", "MX", recordTTL, []string{"10 mail.example.org."}}}); err != nil {
+	if err := managementClient.write(ctx, "example.org", []desecRRset{written, {"", "MX", recordTTL, []string{"10 mail.example.org."}}}); err != nil {
 		t.Fatal(err)
 	}
 	// A write without records deletes its RRset and leaves the zone's other RRsets.
-	if err := management.write(ctx, "example.org", []desecRRset{{Subname: "", Type: "MX"}}); err != nil {
+	if err := managementClient.write(ctx, "example.org", []desecRRset{{Subname: "", Type: "MX"}}); err != nil {
 		t.Fatal(err)
 	}
-	held, err := management.rrsets(ctx, "example.org")
+	held, err := managementClient.rrsets(ctx, "example.org")
 	if err != nil || len(held) != 1 || held[0].Subname != "mail" || held[0].Type != "A" || held[0].TTL != recordTTL || !slices.Equal(held[0].Records, written.Records) {
 		t.Fatalf("rrsets = %v, %v", held, err)
 	}
-	if err := management.write(ctx, "example.org", []desecRRset{{"mail", "A", recordTTL - 1, written.Records}}); err == nil || !strings.Contains(err.Error(), "400") {
+	if err := managementClient.write(ctx, "example.org", []desecRRset{{"mail", "A", recordTTL - 1, written.Records}}); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Errorf("a TTL below deSEC's minimum: %v", err)
 	}
-	if _, err := management.rrsets(ctx, "example.com"); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, err := managementClient.rrsets(ctx, "example.com"); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("a zone of another account: %v", err)
 	}
 	if want := []string{"PATCH /api/v1/domains/example.org/rrsets/ under management", "PATCH /api/v1/domains/example.org/rrsets/ under management"}; !slices.Equal(account.changes, want) {
@@ -87,13 +87,13 @@ func TestDesecReadsAndWritesRRsets(t *testing.T) {
 }
 
 func TestDesecTokenWritesOnlyWhatItsPoliciesAllow(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	ctx := context.Background()
-	created, err := management.createToken(ctx, desecToken{Name: "a token of the test"}, [][3]string{{"example.org", "_acme-challenge.mail", "TXT"}})
+	created, err := managementClient.createToken(ctx, desecToken{Name: "a token of the test"}, [][3]string{{"example.org", "_acme-challenge.mail", "TXT"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	restricted := desec{management.api, created.Secret, management.client}
+	restricted := desec{managementClient.api, created.Secret, managementClient.client}
 	allowed := desecRRset{"_acme-challenge.mail", "TXT", recordTTL, []string{`"a value"`}}
 	if err := restricted.write(ctx, "example.org", []desecRRset{allowed}); err != nil {
 		t.Fatal(err)
@@ -120,11 +120,11 @@ func TestDesecTokenWritesOnlyWhatItsPoliciesAllow(t *testing.T) {
 	if _, err := restricted.rrsets(ctx, "example.net"); err != nil {
 		t.Errorf("a restricted token reads every zone of the account: %v", err)
 	}
-	policies, err := management.policies(ctx, created.ID)
+	policies, err := managementClient.policies(ctx, created.ID)
 	if err != nil || len(policies) != 2 || policies[0].Domain != nil || policies[0].PermWrite || *policies[1].Subname != "_acme-challenge.mail" || !policies[1].PermWrite {
 		t.Errorf("policies = %+v, %v", policies, err)
 	}
-	if err := management.deleteToken(created.ID); err != nil {
+	if err := managementClient.deleteToken(created.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := restricted.write(ctx, "example.org", []desecRRset{allowed}); err == nil || !strings.Contains(err.Error(), "401") {
@@ -133,9 +133,9 @@ func TestDesecTokenWritesOnlyWhatItsPoliciesAllow(t *testing.T) {
 }
 
 func TestDesecDeletesATokenWhosePoliciesFail(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	// deSEC refuses a policy for a zone that the account lacks, after it took the default policy.
-	_, err := management.createToken(context.Background(), desecToken{Name: "a token of the test"}, [][3]string{{"example.com", "", "MX"}})
+	_, err := managementClient.createToken(context.Background(), desecToken{Name: "a token of the test"}, [][3]string{{"example.com", "", "MX"}})
 	if err == nil || !strings.Contains(err.Error(), "400") {
 		t.Errorf("createToken: %v", err)
 	}
@@ -145,40 +145,40 @@ func TestDesecDeletesATokenWhosePoliciesFail(t *testing.T) {
 }
 
 func TestDesecRefusesAnExpiredTokenAndAnotherAddress(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	ctx := context.Background()
 	now := time.Now()
 	account.now = func() time.Time { return now }
 	maxAge := "04:00:00"
-	aging, err := management.createToken(ctx, desecToken{Name: "a token that ages", MaxAge: &maxAge}, nil)
+	aging, err := managementClient.createToken(ctx, desecToken{Name: "a token that ages", MaxAge: &maxAge}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 192.0.2.1 is an address of the documentation, and the test's requests come from loopback.
-	elsewhere, err := management.createToken(ctx, desecToken{Name: "a token of another address", AllowedSubnets: []string{"192.0.2.1/32"}}, nil)
+	elsewhere, err := managementClient.createToken(ctx, desecToken{Name: "a token of another address", AllowedSubnets: []string{"192.0.2.1/32"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (desec{management.api, aging.Secret, management.client}).zones(ctx); err != nil {
+	if _, err := (desec{managementClient.api, aging.Secret, managementClient.client}).zones(ctx); err != nil {
 		t.Errorf("a token within its max_age: %v", err)
 	}
 	now = now.Add(4 * time.Hour)
 	for _, token := range []desecToken{aging, elsewhere} {
-		if _, err := (desec{management.api, token.Secret, management.client}).zones(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+		if _, err := (desec{managementClient.api, token.Secret, managementClient.client}).zones(ctx); err == nil || !strings.Contains(err.Error(), "401") {
 			t.Errorf("%s: %v", token.Name, err)
 		}
 	}
 	unreadable := "four hours"
-	if _, err := management.createToken(ctx, desecToken{Name: "a token of the test", MaxAge: &unreadable}, nil); err == nil || !strings.Contains(err.Error(), "400") {
+	if _, err := managementClient.createToken(ctx, desecToken{Name: "a token of the test", MaxAge: &unreadable}, nil); err == nil || !strings.Contains(err.Error(), "400") {
 		t.Errorf("a max_age outside deSEC's format: %v", err)
 	}
 }
 
 func TestDesecWaitsAsLongAsA429AnswerSays(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	account.throttled = 1
 	begun := time.Now()
-	if _, err := management.zones(context.Background()); err != nil {
+	if _, err := managementClient.zones(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(begun); waited < time.Second {
@@ -192,7 +192,7 @@ func TestDesecWaitsAsLongAsA429AnswerSays(t *testing.T) {
 	account.throttled = 1
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := management.zones(ctx); err != context.DeadlineExceeded {
+	if _, err := managementClient.zones(ctx); err != context.DeadlineExceeded {
 		t.Errorf("a wait that outlasts the context: %v", err)
 	}
 }

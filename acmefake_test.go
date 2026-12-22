@@ -61,11 +61,11 @@ func startACME(t *testing.T) (*fakeACME, *x509.CertPool) {
 	}
 	authority, _ := x509.ParseCertificate(encoded)
 	fake := &fakeACME{authority: authority, authorityKey: key, now: time.Now, lifetime: 90 * 24 * time.Hour, nonces: map[string]bool{}}
-	served := httptest.NewTLSServer(fake)
-	t.Cleanup(served.Close)
-	fake.url = served.URL
+	testServer := httptest.NewTLSServer(fake)
+	t.Cleanup(testServer.Close)
+	fake.url = testServer.URL
 	roots := x509.NewCertPool()
-	roots.AddCert(served.Certificate())
+	roots.AddCert(testServer.Certificate())
 	return fake, roots
 }
 

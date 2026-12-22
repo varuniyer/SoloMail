@@ -105,20 +105,20 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	if err != nil {
 		return err
 	}
-	management := desec{*api, secret, httpsClient(roots)}
-	tokens, err := management.tokens(ctx)
+	managementClient := desec{*api, secret, httpsClient(roots)}
+	tokens, err := managementClient.tokens(ctx)
 	if err != nil {
 		return err
 	}
 	// A run that a signal could not reach leaves its token, which the next run deletes here.
 	for _, token := range tokens {
 		if token.Name == runTokenName {
-			if err := management.deleteToken(token.ID); err != nil {
+			if err := managementClient.deleteToken(token.ID); err != nil {
 				return err
 			}
 		}
 	}
-	zones, err := management.zones(ctx)
+	zones, err := managementClient.zones(ctx)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	changed := map[string][]desecRRset{}
 	var permitted [][3]string
 	for _, zone := range slices.Sorted(maps.Keys(wanted)) {
-		held, err := management.rrsets(ctx, zone)
+		held, err := managementClient.rrsets(ctx, zone)
 		if err != nil {
 			return err
 		}
@@ -186,13 +186,13 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		log.Print("deSEC holds each record as the flags give it.")
 	} else {
 		maxAge := "04:00:00"
-		run, err := management.createToken(ctx, desecToken{Name: runTokenName, MaxAge: &maxAge}, permitted)
+		run, err := managementClient.createToken(ctx, desecToken{Name: runTokenName, MaxAge: &maxAge}, permitted)
 		if err != nil {
 			return err
 		}
-		defer func() { result = errors.Join(result, management.deleteToken(run.ID)) }()
+		defer func() { result = errors.Join(result, managementClient.deleteToken(run.ID)) }()
 		for _, zone := range slices.Sorted(maps.Keys(changed)) {
-			if err := (desec{*api, run.Secret, management.client}).write(ctx, zone, changed[zone]); err != nil {
+			if err := (desec{*api, run.Secret, managementClient.client}).write(ctx, zone, changed[zone]); err != nil {
 				return err
 			}
 			for _, rrset := range changed[zone] {
@@ -228,13 +228,13 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		if token.Name != serverToken.Name {
 			continue
 		}
-		policies, err := management.policies(ctx, token.ID)
+		policies, err := managementClient.policies(ctx, token.ID)
 		if err != nil {
 			return err
 		}
 		if !kept && slices.Equal(token.AllowedSubnets, serverToken.AllowedSubnets) && slices.Equal(scopes(policies), wantedPolicies) {
 			kept = true
-		} else if err := management.deleteToken(token.ID); err != nil {
+		} else if err := managementClient.deleteToken(token.ID); err != nil {
 			return err
 		}
 	}
@@ -242,7 +242,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		log.Print("deSEC holds the server's token for this address and these names, and its secret stays the one of the run that created it.")
 		return nil
 	}
-	created, err := management.createToken(ctx, serverToken, [][3]string{challenge, tlsa})
+	created, err := managementClient.createToken(ctx, serverToken, [][3]string{challenge, tlsa})
 	if err != nil {
 		return err
 	}

@@ -86,7 +86,7 @@ func TestPebble(t *testing.T) {
 
 	// The fake deSEC account's name servers answer the container's lookups, and each write of a
 	// challenge's TXT RRset reaches Pebble's challenge test server before deSEC's answer.
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	serveDNS(t, account, "127.0.0.1:53")
 	if err := os.WriteFile("/etc/resolv.conf", []byte("nameserver 127.0.0.1\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestPebble(t *testing.T) {
 			}
 		}
 	}
-	serverToken, err := management.createToken(t.Context(), desecToken{Name: "the server's token", AllowedSubnets: []string{"127.0.0.1/32"}},
+	serverToken, err := managementClient.createToken(t.Context(), desecToken{Name: "the server's token", AllowedSubnets: []string{"127.0.0.1/32"}},
 		[][3]string{{"example.org", "_acme-challenge.mail", "TXT"}, {"example.org", "_25._tcp.mail", "TLSA"}})
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestPebble(t *testing.T) {
 	issuers.AppendCertsFromPEM(issuer)
 
 	// solomail trusts the listeners of the fake deSEC and of Pebble through SSL_CERT_FILE.
-	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(management.api, "https://"), "/api/v1"), management.client.Transport.(*http.Transport).TLSClientConfig)
+	connection, err := tls.Dial("tcp", strings.TrimSuffix(strings.TrimPrefix(managementClient.api, "https://"), "/api/v1"), managementClient.client.Transport.(*http.Transport).TLSClientConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPebble(t *testing.T) {
 			"-user", "me", "-password-hash", filepath.Join(files, "password-hash"), "-relay", "localhost:1", "-relay-user", "unused", "-relay-password", write("relay-password", []byte("unused")),
 			"-dkim-domain", "example.org", "-dkim-selector", "selector", "-dkim-key", filepath.Join(files, "dkim-key.pem"),
 			"-listen", "127.0.0.1:2525", "-submission-listen", "127.0.0.1:4650", "-imap-listen", "127.0.0.1:9930", "-mta-sts-tls-listen", "127.0.0.1:5001", "-mta-sts-domains", "example.org,example.net",
-			"-desec-token", write("desec-token", []byte(serverToken.Secret+"\n")), "-desec-api", management.api, "-acme-directory", "https://127.0.0.1:14000/dir")
+			"-desec-token", write("desec-token", []byte(serverToken.Secret+"\n")), "-desec-api", managementClient.api, "-acme-directory", "https://127.0.0.1:14000/dir")
 	}
 
 	// verified returns the certificate of the handshake's state, which Pebble must have issued
@@ -178,8 +178,8 @@ func TestPebble(t *testing.T) {
 		return leaf
 	}
 	anyCertificate := &tls.Config{ServerName: "mail.example.org", InsecureSkipVerify: true}
-	// served returns the certificate that the listener of each protocol serves for the host name.
-	served := func() map[string]*x509.Certificate {
+	// servedCertificates returns the certificate that the listener of each protocol serves for the host name.
+	servedCertificates := func() map[string]*x509.Certificate {
 		t.Helper()
 		certificates := map[string]*x509.Certificate{}
 		for protocol, port := range map[string]string{"submission": "4650", "IMAP": "9930"} {
@@ -227,7 +227,7 @@ func TestPebble(t *testing.T) {
 	}
 	tlsaRecords := func() []string {
 		t.Helper()
-		held, err := management.rrsets(t.Context(), "example.org")
+		held, err := managementClient.rrsets(t.Context(), "example.org")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +313,7 @@ func TestPebble(t *testing.T) {
 	// for the key of the TLSA record.
 	servedByEach := func() *x509.Certificate {
 		t.Helper()
-		certificates := served()
+		certificates := servedCertificates()
 		for protocol, certificate := range certificates {
 			if !certificate.Equal(certificates["IMAP"]) || !bytes.Equal(certificate.RawSubjectPublicKeyInfo, first.RawSubjectPublicKeyInfo) || !slices.Equal(tlsaRecords(), []string{record}) {
 				t.Errorf("%s serves %v for the key %x under the TLSA RRset %v", protocol, certificate.SerialNumber, sha256.Sum256(certificate.RawSubjectPublicKeyInfo), tlsaRecords())
@@ -327,7 +327,7 @@ func TestPebble(t *testing.T) {
 	}
 
 	// The running server renews both certificates 40 seconds into their 60.
-	await(60*time.Second, "the renewal", func() bool { return !served()["IMAP"].Equal(second) })
+	await(60*time.Second, "the renewal", func() bool { return !servedCertificates()["IMAP"].Equal(second) })
 	servedByEach()
 	await(60*time.Second, "the renewal of the policy's certificate", func() bool { return !policyCertificate("mta-sts.example.org").Equal(first) })
 
@@ -344,7 +344,7 @@ func TestPebble(t *testing.T) {
 		!strings.Contains(state().Chains["mail.example.org"], string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: kept.Raw}))) {
 		t.Errorf("after the failed renewal, the server serves %v, and it wrote:\n%s", kept.SerialNumber, serverLog)
 	}
-	await(90*time.Second, "the renewal after the failed one", func() bool { return !served()["IMAP"].Equal(kept) })
+	await(90*time.Second, "the renewal after the failed one", func() bool { return !servedCertificates()["IMAP"].Equal(kept) })
 	servedByEach()
 
 	// Each of the server's changes at deSEC is a write of RRsets under the server's token.

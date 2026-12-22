@@ -22,15 +22,15 @@ import (
 )
 
 func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
-	account, management := startDesec(t)
+	account, managementClient := startDesec(t)
 	authority, authorityRoots := startACME(t)
 	ctx := context.Background()
 	// The RRset holds another key's record under a TTL above recordTTL, as a server before this one leaves it.
 	earlierRecord := "3 1 1 " + strings.Repeat("ab", 32)
-	if err := management.write(ctx, "example.org", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{earlierRecord}}}); err != nil {
+	if err := managementClient.write(ctx, "example.org", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{earlierRecord}}}); err != nil {
 		t.Fatal(err)
 	}
-	serverToken, err := management.createToken(ctx, desecToken{Name: "the server's token", AllowedSubnets: []string{"127.0.0.1/32"}},
+	serverToken, err := managementClient.createToken(ctx, desecToken{Name: "the server's token", AllowedSubnets: []string{"127.0.0.1/32"}},
 		[][3]string{{"example.org", "_acme-challenge.mail", "TXT"}, {"example.org", "_25._tcp.mail", "TLSA"}})
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 	mtaSTSNames := []string{"mta-sts.example.org", "mta-sts.example.net"}
 	dnsPort := serveDNS(t, account, "127.0.0.1:0")
 	open := func() *certificates {
-		opened, err := openCertificates(path, "mail.example.org", mtaSTSNames, desec{management.api, serverToken.Secret, management.client}, authority.url+"/directory")
+		opened, err := openCertificates(path, "mail.example.org", mtaSTSNames, desec{managementClient.api, serverToken.Secret, managementClient.client}, authority.url+"/directory")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 	}
 	tlsaRecords := func() desecRRset {
 		t.Helper()
-		held, err := management.rrsets(ctx, "example.org")
+		held, err := managementClient.rrsets(ctx, "example.org")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 	authority.validate = func(name, challengeType, keyAuthorization string) error {
 		digest := sha256.Sum256([]byte(keyAuthorization))
 		if name == "mail.example.org" {
-			held, err := management.rrsets(ctx, "example.org")
+			held, err := managementClient.rrsets(ctx, "example.org")
 			if err != nil || challengeType != "dns-01" || !slices.ContainsFunc(held, func(rrset desecRRset) bool {
 				return rrset.Subname == "_acme-challenge.mail" && rrset.Type == "TXT" && rrset.TTL == recordTTL && slices.Equal(rrset.Records, []string{`"` + base64URL.EncodeToString(digest[:]) + `"`})
 			}) {
@@ -256,8 +256,8 @@ func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
 		{"a DNAME RRset above the name", []desecRRset{{"_tcp.mail", "DNAME", 2 * recordTTL, []string{"other.example.net."}}}, 2 * recordTTL * time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, management := startDesec(t)
-			opened, err := openCertificates(filepath.Join(t.TempDir(), certificatesName), "mail.example.org", nil, management, "https://acme.invalid/directory")
+			_, managementClient := startDesec(t)
+			opened, err := openCertificates(filepath.Join(t.TempDir(), certificatesName), "mail.example.org", nil, managementClient, "https://acme.invalid/directory")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -274,7 +274,7 @@ func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
 				}
 			}
 			if len(test.held) > 0 {
-				if err := management.write(ctx, "example.org", test.held); err != nil {
+				if err := managementClient.write(ctx, "example.org", test.held); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -282,7 +282,7 @@ func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
 			if err != nil || !remains || !from.Equal(start.Add(test.wait)) || !opened.state.KeyServedFrom.Equal(from) {
 				t.Errorf("the key serves %v after the start, with a stored time of %v: %v, %v", from.Sub(start), opened.state.KeyServedFrom, remains, err)
 			}
-			held, err := management.rrsets(ctx, "example.org")
+			held, err := managementClient.rrsets(ctx, "example.org")
 			if err != nil {
 				t.Fatal(err)
 			}

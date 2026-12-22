@@ -52,14 +52,14 @@ type certificates struct {
 	dnsPort     string
 	now         func() time.Time
 
-	mutex       sync.Mutex
-	state       certificateState
-	key         *ecdsa.PrivateKey
-	served      map[string]*tls.Certificate
-	challenges  map[string]*tls.Certificate
-	tlsaAlone   bool
-	nextAttempt map[string]time.Time
-	retryWait   map[string]time.Duration
+	mutex              sync.Mutex
+	state              certificateState
+	key                *ecdsa.PrivateKey
+	servedCertificates map[string]*tls.Certificate
+	challenges         map[string]*tls.Certificate
+	tlsaAlone          bool
+	nextAttempt        map[string]time.Time
+	retryWait          map[string]time.Duration
 }
 
 // tlsAlpnProtocol is the ALPN protocol of the tls-alpn-01 challenge (RFC 8737 section 6.2).
@@ -69,7 +69,7 @@ const tlsAlpnProtocol = "acme-tls/1"
 // the certificate key where the file lacks them.
 func openCertificates(path, hostname string, mtaSTSNames []string, provider desec, directory string) (*certificates, error) {
 	opened := &certificates{path: path, hostname: hostname, mtaSTSNames: mtaSTSNames, desec: provider, resolver: net.DefaultResolver, dnsPort: "53", now: time.Now,
-		served: map[string]*tls.Certificate{}, challenges: map[string]*tls.Certificate{}, nextAttempt: map[string]time.Time{}, retryWait: map[string]time.Duration{}}
+		servedCertificates: map[string]*tls.Certificate{}, challenges: map[string]*tls.Certificate{}, nextAttempt: map[string]time.Time{}, retryWait: map[string]time.Duration{}}
 	content, err := os.ReadFile(path)
 	if err == nil {
 		err = json.Unmarshal(content, &opened.state)
@@ -137,7 +137,7 @@ func (c *certificates) serve(names string, chain []byte) error {
 	}
 	certificate.Leaf = leaf
 	c.mutex.Lock()
-	c.served[names] = certificate
+	c.servedCertificates[names] = certificate
 	c.mutex.Unlock()
 	return nil
 }
@@ -148,12 +148,12 @@ func (c *certificates) serve(names string, chain []byte) error {
 func (c *certificates) certificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	found := c.served[c.hostname]
+	found := c.servedCertificates[c.hostname]
 	switch {
 	case slices.Equal(hello.SupportedProtos, []string{tlsAlpnProtocol}):
 		found = c.challenges[hello.ServerName]
 	case slices.Contains(c.mtaSTSNames, hello.ServerName):
-		found = c.served[strings.Join(c.mtaSTSNames, ",")]
+		found = c.servedCertificates[strings.Join(c.mtaSTSNames, ",")]
 	case c.state.KeyServedFrom == nil || c.now().Before(*c.state.KeyServedFrom):
 		found = nil
 	}
@@ -339,7 +339,7 @@ func (c *certificates) renewDue() time.Duration {
 	for _, names := range nameSets {
 		joined := strings.Join(names, ",")
 		c.mutex.Lock()
-		held := c.served[joined]
+		held := c.servedCertificates[joined]
 		c.mutex.Unlock()
 		// renewal returns the time at which a third of the certificate's life remains.
 		renewal := func(leaf *x509.Certificate) time.Time {
@@ -374,7 +374,7 @@ func (c *certificates) renewDue() time.Duration {
 				delete(c.nextAttempt, joined)
 				delete(c.retryWait, joined)
 				c.mutex.Lock()
-				due = renewal(c.served[joined].Leaf)
+				due = renewal(c.servedCertificates[joined].Leaf)
 				c.mutex.Unlock()
 				log.Printf("The server holds a new certificate for %s, which it renews at %s.", joined, due.Format(time.RFC3339))
 			}

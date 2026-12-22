@@ -45,8 +45,8 @@ func TestMTASTSPolicyAndItsID(t *testing.T) {
 
 func TestMTASTSHandlerServesThePolicyAtItsPath(t *testing.T) {
 	policy, _ := policyOfFlags("testing", "mail.example.org", 86400)
-	served := httptest.NewServer(mtaSTSHandler(policy))
-	defer served.Close()
+	testServer := httptest.NewServer(mtaSTSHandler(policy))
+	defer testServer.Close()
 	for _, test := range []struct {
 		method, path string
 		status       int
@@ -56,7 +56,7 @@ func TestMTASTSHandlerServesThePolicyAtItsPath(t *testing.T) {
 		{http.MethodGet, "/.well-known/other", http.StatusNotFound},
 		{http.MethodGet, "/", http.StatusNotFound},
 	} {
-		request, _ := http.NewRequest(test.method, served.URL+test.path, nil)
+		request, _ := http.NewRequest(test.method, testServer.URL+test.path, nil)
 		// A web server that proxies the listener sends the name of the policy's domain as the host.
 		request.Host = "mta-sts.example.net"
 		response, err := http.DefaultClient.Do(request)
