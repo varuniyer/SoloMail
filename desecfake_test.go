@@ -170,12 +170,12 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 			encoded, _ := json.Marshal([]*string{policy.Domain, policy.Subname, policy.Type})
 			return string(encoded)
 		}
-		ownsZone := policy.Domain == nil
-		if !ownsZone {
-			_, ownsZone = a.zones[*policy.Domain]
+		coversZone := policy.Domain == nil
+		if !coversZone {
+			_, coversZone = a.zones[*policy.Domain]
 		}
 		repeated := slices.ContainsFunc(subject.policies, func(held desecPolicy) bool { return scope(held) == scope(policy) })
-		if request.Method != http.MethodPost || repeated || !ownsZone || len(subject.policies) == 0 && scope(policy) != scope(desecPolicy{}) {
+		if request.Method != http.MethodPost || repeated || !coversZone || len(subject.policies) == 0 && scope(policy) != scope(desecPolicy{}) {
 			refuse(http.StatusBadRequest, "The policy breaks the rules for a token's policies.")
 			return
 		}
@@ -190,8 +190,8 @@ func (a *fakeDesec) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		answer(http.StatusOK, listed)
 	case len(segments) == 3 && segments[0] == "domains" && segments[2] == "rrsets":
 		zone := segments[1]
-		held, owned := a.zones[zone]
-		if !owned {
+		held, zoneExists := a.zones[zone]
+		if !zoneExists {
 			refuse(http.StatusNotFound, "Not found.")
 			return
 		}

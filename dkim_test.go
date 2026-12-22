@@ -60,70 +60,70 @@ func signedWithTags(t *testing.T, key crypto.Signer, tags string) string {
 
 func TestDKIMSignatureTags(t *testing.T) {
 	t.Setenv("GODEBUG", "rsa1024min=0")
-	edKey, edRecord := signingKey(t)
+	ed25519SigningKey, ed25519Record := signingKey(t)
 	rsaKey, rsaRecord := rsaSigningKey(t, 1024)
 	smallKey, smallRecord := rsaSigningKey(t, 512)
 	resolver := fakeResolver{records: map[string][]string{
-		"ed._domainkey.example.org":      {edRecord},
+		"ed._domainkey.example.org":      {ed25519Record},
 		"rsa._domainkey.example.org":     {rsaRecord},
 		"small._domainkey.example.org":   {smallRecord},
 		"revoked._domainkey.example.org": {"v=DKIM1; k=ed25519; p="},
-		"two._domainkey.example.org":     {edRecord, edRecord},
-		"strict._domainkey.example.org":  {edRecord + "; t=s"},
-		"sha1._domainkey.example.org":    {edRecord + "; h=sha1"},
-		"other._domainkey.example.org":   {edRecord + "; s=other"},
-		"version._domainkey.example.org": {strings.Replace(edRecord, "DKIM1", "DKIM2", 1)},
-		"twice._domainkey.example.org":   {edRecord + "; k=ed25519"},
+		"two._domainkey.example.org":     {ed25519Record, ed25519Record},
+		"strict._domainkey.example.org":  {ed25519Record + "; t=s"},
+		"sha1._domainkey.example.org":    {ed25519Record + "; h=sha1"},
+		"other._domainkey.example.org":   {ed25519Record + "; s=other"},
+		"version._domainkey.example.org": {strings.Replace(ed25519Record, "DKIM1", "DKIM2", 1)},
+		"twice._domainkey.example.org":   {ed25519Record + "; k=ed25519"},
 		"broken._domainkey.example.org":  {"v=DKIM1; k=rsa; p=AAAA"},
 	}}
-	ed := "v=1; a=ed25519-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s="
+	ed25519Tags := "v=1; a=ed25519-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s="
 	past, future := time.Now().Add(-time.Hour).Unix(), time.Now().Add(time.Hour).Unix()
 	for _, checked := range []struct {
 		key    crypto.Signer
 		tags   string
 		result string
 	}{
-		{edKey, ed + "ed", "pass"},
+		{ed25519SigningKey, ed25519Tags + "ed", "pass"},
 		{rsaKey, "v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s=rsa", "pass"},
 		{rsaKey, "v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s=ed", "permerror"},
-		{edKey, ed + "rsa", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "rsa", "permerror"},
 		{smallKey, "v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s=small", "permerror"},
 		{rsaKey, "v=1; a=rsa-sha1; c=relaxed/relaxed; d=example.org; h=from:subject; s=rsa", "permerror"},
-		{edKey, ed + "ed; l=35", "pass"},
-		{edKey, ed + "ed; l=34", "policy"},
-		{edKey, ed + "ed; l=17", "policy"},
-		{edKey, ed + "ed; l=0", "policy"},
-		{edKey, ed + "ed; l=36", "permerror"},
-		{edKey, ed + "ed; l=-1", "permerror"},
-		{edKey, ed + "ed; s=ed", "permerror"},
-		{edKey, ed + "ed; d=example.org", "permerror"},
-		{edKey, ed + "ed; ;", "permerror"},
-		{edKey, ed + "ed; =1", "permerror"},
-		{edKey, strings.Replace(ed, "v=1", "v=2", 1) + "ed", "permerror"},
-		{edKey, strings.Replace(ed, "v=1; ", "", 1) + "ed", "permerror"},
-		{edKey, strings.Replace(ed, "h=from:subject", "h=subject", 1) + "ed", "permerror"},
-		{edKey, strings.Replace(ed, "c=relaxed/relaxed", "c=relaxed/other", 1) + "ed", "permerror"},
-		{edKey, strings.Replace(ed, "c=relaxed/relaxed", "c=relaxed", 1) + "ed", "pass"},
-		{edKey, strings.Replace(ed, "c=relaxed/relaxed", "c=relaxed/", 1) + "ed", "permerror"},
-		{edKey, ed + "ed; bh=AAAA", "fail"},
-		{edKey, ed + "ed; bh=A", "permerror"},
-		{edKey, ed + "ed; i=@sub.example.org", "pass"},
-		{edKey, ed + "ed; i=@example.com", "permerror"},
-		{edKey, ed + "ed; i=@notexample.org", "permerror"},
-		{edKey, ed + "strict; i=@sub.example.org", "permerror"},
-		{edKey, ed + "strict; i=someone@example.org", "pass"},
-		{edKey, ed + "ed; q=dns/txt", "pass"},
-		{edKey, ed + "ed; q=other", "permerror"},
-		{edKey, fmt.Sprintf("%sed; x=%d", ed, future), "pass"},
-		{edKey, fmt.Sprintf("%sed; x=%d", ed, past), "permerror"},
-		{edKey, ed + "ed; x=later", "permerror"},
-		{edKey, ed + "revoked", "permerror"},
-		{edKey, ed + "two", "permerror"},
-		{edKey, ed + "absent", "permerror"},
-		{edKey, ed + "sha1", "permerror"},
-		{edKey, ed + "other", "permerror"},
-		{edKey, ed + "version", "permerror"},
-		{edKey, ed + "twice", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=35", "pass"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=34", "policy"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=17", "policy"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=0", "policy"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=36", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; l=-1", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; s=ed", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; d=example.org", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; ;", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; =1", "permerror"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "v=1", "v=2", 1) + "ed", "permerror"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "v=1; ", "", 1) + "ed", "permerror"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "h=from:subject", "h=subject", 1) + "ed", "permerror"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "c=relaxed/relaxed", "c=relaxed/other", 1) + "ed", "permerror"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "c=relaxed/relaxed", "c=relaxed", 1) + "ed", "pass"},
+		{ed25519SigningKey, strings.Replace(ed25519Tags, "c=relaxed/relaxed", "c=relaxed/", 1) + "ed", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; bh=AAAA", "fail"},
+		{ed25519SigningKey, ed25519Tags + "ed; bh=A", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; i=@sub.example.org", "pass"},
+		{ed25519SigningKey, ed25519Tags + "ed; i=@example.com", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; i=@notexample.org", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "strict; i=@sub.example.org", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "strict; i=someone@example.org", "pass"},
+		{ed25519SigningKey, ed25519Tags + "ed; q=dns/txt", "pass"},
+		{ed25519SigningKey, ed25519Tags + "ed; q=other", "permerror"},
+		{ed25519SigningKey, fmt.Sprintf("%sed; x=%d", ed25519Tags, future), "pass"},
+		{ed25519SigningKey, fmt.Sprintf("%sed; x=%d", ed25519Tags, past), "permerror"},
+		{ed25519SigningKey, ed25519Tags + "ed; x=later", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "revoked", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "two", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "absent", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "sha1", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "other", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "version", "permerror"},
+		{ed25519SigningKey, ed25519Tags + "twice", "permerror"},
 		{rsaKey, "v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.org; h=from:subject; s=broken", "permerror"},
 	} {
 		verifications := verifiedBySolomail(resolver, signedWithTags(t, checked.key, checked.tags))
@@ -147,9 +147,9 @@ func TestDKIMVerifiesTheFirstTenSignatures(t *testing.T) {
 }
 
 func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
-	edKey, edRecord := signingKey(t)
+	ed25519SigningKey, ed25519Record := signingKey(t)
 	rsaKey, rsaRecord := rsaSigningKey(t, 2048)
-	resolver := fakeResolver{records: map[string][]string{"ed._domainkey.example.org": {edRecord}, "rsa._domainkey.example.org": {rsaRecord}}}
+	resolver := fakeResolver{records: map[string][]string{"ed._domainkey.example.org": {ed25519Record}, "rsa._domainkey.example.org": {rsaRecord}}}
 	lookupTXT := func(name string) ([]string, error) { return resolver.LookupTXT(context.Background(), name) }
 	randomSource := rand.New(rand.NewPCG(3, 4))
 	space := func() string { return pick(randomSource, "", " ", "  ", "\t", " \t ", "\r\n ", " \r\n\t") }
@@ -168,7 +168,7 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 		canonicalization := func() dkim.Canonicalization {
 			return pick(randomSource, dkim.CanonicalizationSimple, dkim.CanonicalizationRelaxed)
 		}
-		selector, key := "ed", edKey
+		selector, key := "ed", ed25519SigningKey
 		if index%20 == 0 {
 			selector, key = "rsa", rsaKey
 		}

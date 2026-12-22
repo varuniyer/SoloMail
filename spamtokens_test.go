@@ -52,13 +52,13 @@ From: sender@Example.org
 
 text
 `
-	own := []string{"authentication:spf=pass", "authentication:example.org spf=pass", "authentication:dkim=fail", "authentication:example.org dkim=fail",
+	authenticationTokens := []string{"authentication:spf=pass", "authentication:example.org spf=pass", "authentication:dkim=fail", "authentication:example.org dkim=fail",
 		"authentication:dkim=pass", "authentication:example.org dkim=pass", "authentication:dmarc=fail", "authentication:example.org dmarc=fail"}
-	requireTokens(t, fmt.Sprintf(message, "MAIL.example.org"), own, nil)
-	requireTokens(t, fmt.Sprintf(message, "other.example.org"), nil, own)
+	requireTokens(t, fmt.Sprintf(message, "MAIL.example.org"), authenticationTokens, nil)
+	requireTokens(t, fmt.Sprintf(message, "other.example.org"), nil, authenticationTokens)
 	// A field that the grammar refuses and a field below the header's end count as little as another server's.
-	requireTokens(t, fmt.Sprintf(message, "mail.example.org; spf=pass (unclosed"), nil, own)
-	requireTokens(t, "From: sender@example.org\n\n"+fmt.Sprintf(message, serverName), nil, own)
+	requireTokens(t, fmt.Sprintf(message, "mail.example.org; spf=pass (unclosed"), nil, authenticationTokens)
+	requireTokens(t, "From: sender@example.org\n\n"+fmt.Sprintf(message, serverName), nil, authenticationTokens)
 }
 
 func TestTokenizeReadsEachPartOfNestedMultiparts(t *testing.T) {

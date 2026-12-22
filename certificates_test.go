@@ -239,18 +239,18 @@ func TestCertificatesServeTheKeyAfterItsTLSARecordAndRenew(t *testing.T) {
 // and requires the wait before its key serves, and the key's record in the name's RRset.
 func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
 	ctx := context.Background()
-	const ownRecord = "the key's own record"
+	const zoneOwnRecord = "the key's own record"
 	for _, test := range []struct {
 		name string
 		held []desecRRset
 		wait time.Duration
 	}{
 		{"a name without an RRset", nil, 0},
-		{"an RRset of the key's own record, as a start without the stored time finds it", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{ownRecord}}}, 0},
+		{"an RRset of the key's own record, as a start without the stored time finds it", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{zoneOwnRecord}}}, 0},
 		{"an RRset of another type at the name", []desecRRset{{"_25._tcp.mail", "TXT", 2 * recordTTL, []string{`"a text"`}}}, 0},
 		{"a wildcard's TLSA RRset beside the name", []desecRRset{{"*._tcp.other", "TLSA", 2 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, 0},
 		{"another record under the smallest TTL", []desecRRset{{"_25._tcp.mail", "TLSA", recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, recordTTL * time.Second},
-		{"another record beside the key's own", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32), ownRecord}}}, 2 * recordTTL * time.Second},
+		{"another record beside the key's own", []desecRRset{{"_25._tcp.mail", "TLSA", 2 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32), zoneOwnRecord}}}, 2 * recordTTL * time.Second},
 		{"a wildcard's TLSA RRset above the name", []desecRRset{{"*._tcp.mail", "TLSA", 3 * recordTTL, []string{"3 1 1 " + strings.Repeat("ab", 32)}}}, 3 * recordTTL * time.Second},
 		{"the zone's wildcard CNAME RRset", []desecRRset{{"*", "CNAME", 2 * recordTTL, []string{"other.example.net."}}}, 2 * recordTTL * time.Second},
 		{"a DNAME RRset above the name", []desecRRset{{"_tcp.mail", "DNAME", 2 * recordTTL, []string{"other.example.net."}}}, 2 * recordTTL * time.Second},
@@ -268,7 +268,7 @@ func TestKeyServesAtOnceUnlessAnRRsetAnswersForItsTLSAName(t *testing.T) {
 			record := "3 1 1 " + hex.EncodeToString(keyDigest[:])
 			for _, rrset := range test.held {
 				for index, held := range rrset.Records {
-					if held == ownRecord {
+					if held == zoneOwnRecord {
 						rrset.Records[index] = record
 					}
 				}
