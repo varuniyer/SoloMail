@@ -112,13 +112,18 @@ func (s *submissionSession) data(content []byte) *reply {
 	}
 	state := s.connection.tlsState
 	signatureField, err := s.signer.signatureField(fields, afterHeader, time.Now())
+	// A proxy that ended the TLS leaves the connection without a version and a cipher suite to name.
+	encryption := ""
+	if state.Version != 0 {
+		encryption = fmt.Sprintf(" (%s %s)", tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite))
+	}
 	var messageFile *os.File
 	if err == nil {
 		messageFile, err = os.CreateTemp(s.queue.directory, "*.message")
 	}
 	if err == nil {
-		err = writeAndSync(messageFile, io.MultiReader(strings.NewReader(fmt.Sprintf("Received: by %s with ESMTPSA (%s %s); %s\r\n",
-			s.queue.hostname, tls.VersionName(state.Version), tls.CipherSuiteName(state.CipherSuite), time.Now().Format(time.RFC1123Z))+signatureField), bytes.NewReader(content)))
+		err = writeAndSync(messageFile, io.MultiReader(strings.NewReader(fmt.Sprintf("Received: by %s with ESMTPSA%s; %s\r\n",
+			s.queue.hostname, encryption, time.Now().Format(time.RFC1123Z))+signatureField), bytes.NewReader(content)))
 		if err == nil {
 			s.envelope.Queued = s.queue.now()
 			err = saveJSON(strings.TrimSuffix(messageFile.Name(), ".message")+".envelope", s.envelope)

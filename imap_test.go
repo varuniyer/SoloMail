@@ -1153,3 +1153,24 @@ func TestIMAPAnswersWhatImaptestFound(t *testing.T) {
 	other.succeed(`STORE 1 +FLAGS.SILENT (\Seen)`)
 	expect(t, lines.command("LOGOUT"), "* BYE The server closes the connection.", "OK The session has ended.")
 }
+
+// Behind a proxy that ends TLS, a connection arrives in plain text.
+func TestIMAPBehindATLSProxyGreetsInPlainText(t *testing.T) {
+	serving, _, _ := startIMAP(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go serving.serve(listener)
+	socket, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { socket.Close() })
+	lines := &imapLines{t: t, socket: socket, reader: bufio.NewReader(socket)}
+	if greeting := lines.response(); !strings.HasPrefix(greeting, "* OK [CAPABILITY IMAP4rev1 ") {
+		t.Fatalf("the server greeted with %q", greeting)
+	}
+	lines.succeed(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+}

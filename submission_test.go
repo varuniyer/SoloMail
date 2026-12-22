@@ -424,3 +424,58 @@ func TestPasswordHash(t *testing.T) {
 		}
 	}
 }
+
+// Behind a proxy that ends TLS, a connection arrives in plain text and takes a login at once.
+func TestSubmissionBehindATLSProxyTakesALoginInPlainText(t *testing.T) {
+	passwordHash, err := hashPassword(testPassword, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := accountOf(testUser, passwordHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := openQueue(filepath.Join(data.directory, queueName), relay{timeout: timeout}, serverName, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := signingKey(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account, behindTLSProxy: true,
+		newSession: (&submission{recipients: map[string]bool{"me@example.org": true}, signer: dkimSigner{"example.org", "selector", key}, queue: queued}).newSession}).serve(listener)
+	connection, err := client.Dial(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { connection.Close() })
+	if err := connection.Hello("client.example"); err != nil {
+		t.Fatal(err)
+	}
+	if offered, _ := connection.Extension("STARTTLS"); offered {
+		t.Error("the listener offers STARTTLS")
+	}
+	// The client's PLAIN mechanism sends a password without TLS to a server named localhost alone.
+	if err := connection.Auth(client.PlainAuth("", testUser, testPassword, "127.0.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	if code := send(t, connection, "me@example.org", []string{"someone@example.com"}, "From: me@example.org\r\n\r\nA line.\r\n"); code != 250 {
+		t.Fatalf("the listener answered %d", code)
+	}
+	for _, name := range fileNames(t, queued.directory) {
+		if !strings.HasSuffix(name, ".message") {
+			continue
+		}
+		message, err := os.ReadFile(filepath.Join(queued.directory, name))
+		if err != nil || !strings.Contains(string(message), "Received: by "+serverName+" with ESMTPSA; ") {
+			t.Errorf("the queued message reads %q, %v", message, err)
+		}
+	}
+}

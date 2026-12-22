@@ -24,7 +24,8 @@ const lineBytes = 1000
 const commandsBetweenMessages = 50
 
 // A server serves SMTP on one listener. STARTTLS starts the encryption, AUTH logs in the account
-// of a listener that has one, and each connection gets a session once TLS covers it.
+// of a listener that has one, and each connection gets a session once TLS covers it, or at once
+// behind a proxy that ended its TLS.
 type server struct {
 	hostname       string
 	messageBytes   int64
@@ -33,6 +34,7 @@ type server struct {
 	messageTimeout time.Duration
 	encryption     *tls.Config
 	account        *account
+	behindTLSProxy bool
 	newSession     func(*serverConnection) session
 }
 
@@ -111,6 +113,9 @@ func (s *server) serveConnection(socket net.Conn) {
 	}
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && !handshake(encrypted) {
 		return
+	}
+	if s.behindTLSProxy {
+		active = s.newSession(connection)
 	}
 	// readLine returns the client's next line without its CRLF, or false after its reply to a line
 	// that the timeout or lineBytes cuts short or that holds a NUL or a CR or LF outside of its CRLF.

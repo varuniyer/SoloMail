@@ -1,6 +1,6 @@
 # IMAP
 
-- solomail serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does.
+- solomail serves the mailboxes over IMAP4rev1 (RFC 3501) through its own server on `net` and `crypto/tls`. Its listener takes TLS connections as the submission listener does, and plain ones under `-behind-tls-proxy` (see [Running it](running.md)).
 - Its capabilities are `IMAP4rev1 AUTH=PLAIN SASL-IR LITERAL+ IDLE NAMESPACE UIDPLUS MOVE UNSELECT CHILDREN SPECIAL-USE ID ENABLE`. ENABLE answers with an empty ENABLED list.
 - LOGIN and AUTHENTICATE with the PLAIN mechanism take the account of the submission listener. Each failed login waits two seconds for its answer, the third one ends the connection, and so does the 31st command before a login.
 - A command's lines and literals may hold 65,536 bytes together, and a logged-in client's APPEND may hold `-message-bytes` more. A synchronizing literal past that gets a NO reply with `[TOOBIG]`, and a larger LITERAL+ literal ends the connection, because its bytes are already on their way. The server reads a literal's bytes as data, whatever they hold.

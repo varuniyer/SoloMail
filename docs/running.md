@@ -17,6 +17,7 @@ The file of `-dkim-key` holds the private key as PKCS #8 in PEM, as `openssl gen
 - `-blocklists` names DNS blocklist zones, separated by commas or spaces, and starts empty.
 - `-spam-filter=false` turns the spam filter off (see [Spam filter](spam-filter.md)).
 - `-imap-listen` sets the address of the IMAP listener, and starts at `127.0.0.1:9930`.
+- `-behind-tls-proxy` serves submission and IMAP without TLS, for a proxy on the same machine that ends TLS under a name of its own, such as `tailscale serve --tls-terminated-tcp`. Both addresses must then be loopback IP addresses, or solomail stops at its start. Port 25 keeps STARTTLS with solomail's certificate.
 - `-imap-connections` sets the number of IMAP clients at a time, and starts at 50.
 - `-timeout` sets the wait for a client's command, for a reply's write, and for the relay, and starts at five minutes.
 - `-message-timeout` sets the wait for a whole message after DATA, and starts at 30 minutes.

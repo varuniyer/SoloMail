@@ -337,8 +337,9 @@ func main() {
 		return
 	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
-	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission over TLS on")
-	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP over TLS on")
+	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on")
+	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on")
+	behindTLSProxy := flag.Bool("behind-tls-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on loopback addresses alone")
 	imapConnections := flag.Int("imap-connections", 50, "number of IMAP clients to speak with at a time")
 	data := flag.String("data", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
@@ -376,6 +377,14 @@ func main() {
 	}
 	if (*mtaSTSTLSListen == "") != (*mtaSTSDomains == "") || *mtaSTSTLSListen != "" && *desecTokenFile == "" {
 		log.Fatal("solomail takes -mta-sts-tls-listen and -mta-sts-domains together, and only with -desec-token.")
+	}
+	if *behindTLSProxy {
+		for _, address := range []string{*submissionListen, *imapListen} {
+			host, _, err := net.SplitHostPort(address)
+			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+				log.Fatalf("With -behind-tls-proxy, solomail serves submission and IMAP on loopback addresses alone, unlike %s.", address)
+			}
+		}
 	}
 	opened, err := openStore(*data)
 	if err != nil {
@@ -470,15 +479,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	submissionListener, err := tls.Listen("tcp", *submissionListen, encryption)
+	// Submission and IMAP speak TLS from the first byte, unless a proxy ends it.
+	listenForUser := func(address string) (net.Listener, error) {
+		if *behindTLSProxy {
+			return net.Listen("tcp", address)
+		}
+		return tls.Listen("tcp", address, encryption)
+	}
+	submissionListener, err := listenForUser(*submissionListen)
 	if err != nil {
 		log.Fatal(err)
 	}
 	serving := server{hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
 	submissionServing := serving
-	submissionServing.account, submissionServing.newSession = &account, submitting.newSession
+	submissionServing.account, submissionServing.behindTLSProxy, submissionServing.newSession = &account, *behindTLSProxy, submitting.newSession
 	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
-	imapListener, err := tls.Listen("tcp", *imapListen, encryption)
+	imapListener, err := listenForUser(*imapListen)
 	if err != nil {
 		log.Fatal(err)
 	}

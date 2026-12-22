@@ -80,7 +80,7 @@ func storedName(name string) (string, bool) {
 }
 
 // An imapServer serves IMAP4rev1 (RFC 3501) for the account's mailboxes on a listener that speaks
-// TLS from the first byte. timeout bounds the wait for a command before the login, for the rest of
+// TLS from the first byte, or behind a proxy that ends TLS. timeout bounds the wait for a command before the login, for the rest of
 // a command, and for a write. idleTimeout bounds the wait for a command after the login.
 type imapServer struct {
 	account        *account
@@ -100,7 +100,7 @@ func (s *imapServer) serve(listener net.Listener) error {
 		if err != nil {
 			return err
 		}
-		go s.serveConnection(socket.(*tls.Conn))
+		go s.serveConnection(socket)
 	}
 }
 
@@ -122,7 +122,7 @@ type fetchItem struct {
 
 // serveConnection speaks IMAP with one client until either side ends the connection. The capacity
 // of connections is the number of clients that the server speaks with at a time.
-func (s *imapServer) serveConnection(socket *tls.Conn) {
+func (s *imapServer) serveConnection(socket net.Conn) {
 	defer socket.Close()
 	reader, writer := bufio.NewReaderSize(socket, commandBytes), bufio.NewWriter(socket)
 	flush := func() bool {
@@ -134,7 +134,7 @@ func (s *imapServer) serveConnection(socket *tls.Conn) {
 		fmt.Fprintf(writer, "* "+format+"\r\n", values...)
 	}
 	socket.SetDeadline(time.Now().Add(s.timeout))
-	if socket.Handshake() != nil {
+	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && encrypted.Handshake() != nil {
 		return
 	}
 	select {
