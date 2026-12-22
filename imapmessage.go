@@ -220,8 +220,8 @@ func addressList(value string) (entries []listedAddress, wellFormed bool) {
 				address, err = mail.ParseAddress(bare)
 			}
 			if err == nil {
-				at := strings.LastIndex(address.Address, "@")
-				entries = append(entries, listedAddress{name: address.Name, route: route, mailbox: address.Address[:max(at, 0)], host: address.Address[at+1:]})
+				atSignIndex := strings.LastIndex(address.Address, "@")
+				entries = append(entries, listedAddress{name: address.Name, route: route, mailbox: address.Address[:max(atSignIndex, 0)], host: address.Address[atSignIndex+1:]})
 			}
 			if character == ';' {
 				entries = append(entries, listedAddress{groupEnd: true})
