@@ -72,12 +72,12 @@ var (
 // An spfTerm is a mechanism or the redirect modifier of a record: the result of its qualifier, its
 // name in lower case, its domain-spec, the network of ip4 and ip6, and the prefix lengths of a and mx.
 type spfTerm struct {
-	result     string
-	mechanism  string
-	domainSpec string
-	network    netip.Prefix
-	bits4      int
-	bits6      int
+	result          string
+	mechanism       string
+	domainSpec      string
+	network         netip.Prefix
+	slashBits       int
+	doubleSlashBits int
 }
 
 // parseSPF returns the terms of the record after "v=spf1" in the order of their evaluation, which
@@ -118,39 +118,39 @@ func parseSPF(record string) ([]spfTerm, bool) {
 			return number, err == nil && number <= limit && strconv.Itoa(number) == length[slashes:]
 		}
 		term := spfTerm{result: map[string]string{"": "pass", "+": "pass", "-": "fail", "~": "softfail", "?": "neutral"}[directive[1]], mechanism: strings.ToLower(directive[2]), domainSpec: "%{d}"}
-		argued, has4, has6 := directive[3] != "", directive[4] != "", directive[5] != ""
+		argued, hasSlashBits, hasDoubleSlashBits := directive[3] != "", directive[4] != "", directive[5] != ""
 		// The one prefix length of ip6 stands where a and mx have their IPv4 length.
 		family, limit := netip.Addr.Is4, 32
 		if term.mechanism == "ip6" {
 			family, limit = netip.Addr.Is6, 128
 		}
-		var valid4, valid6 bool
-		term.bits4, valid4 = bits(directive[4], 1, limit)
-		term.bits6, valid6 = bits(directive[5], 2, 128)
+		var validSlashBits, validDoubleSlashBits bool
+		term.slashBits, validSlashBits = bits(directive[4], 1, limit)
+		term.doubleSlashBits, validDoubleSlashBits = bits(directive[5], 2, 128)
 		if argued && strings.HasPrefix(term.mechanism, "ip") {
 			address, err := netip.ParseAddr(directive[3][1:])
-			if err != nil || !family(address) || !valid4 || has6 || address.Zone() != "" {
+			if err != nil || !family(address) || !validSlashBits || hasDoubleSlashBits || address.Zone() != "" {
 				return nil, false
 			}
-			term.network = netip.PrefixFrom(address, term.bits4).Masked()
+			term.network = netip.PrefixFrom(address, term.slashBits).Masked()
 		} else if argued {
 			term.domainSpec = directive[3][1:]
 		}
 		switch term.mechanism {
 		case "all":
-			if argued || has4 || has6 {
+			if argued || hasSlashBits || hasDoubleSlashBits {
 				return nil, false
 			}
 		case "include", "exists":
-			if !argued || has4 || has6 || !spfDomainSpec.MatchString(term.domainSpec) {
+			if !argued || hasSlashBits || hasDoubleSlashBits || !spfDomainSpec.MatchString(term.domainSpec) {
 				return nil, false
 			}
 		case "ptr":
-			if has4 || has6 || !spfDomainSpec.MatchString(term.domainSpec) {
+			if hasSlashBits || hasDoubleSlashBits || !spfDomainSpec.MatchString(term.domainSpec) {
 				return nil, false
 			}
 		case "a", "mx":
-			if !valid4 || !valid6 || !spfDomainSpec.MatchString(term.domainSpec) {
+			if !validSlashBits || !validDoubleSlashBits || !spfDomainSpec.MatchString(term.domainSpec) {
 				return nil, false
 			}
 		case "ip4", "ip6":
@@ -180,14 +180,14 @@ func (c *spfCheck) validatedNames() []string {
 }
 
 // among tells whether one of the addresses shares the peer's address family and its first bits,
-// bits4 of them for IPv4 and bits6 for IPv6.
-func (c *spfCheck) among(addresses []net.IPAddr, bits4, bits6 int) bool {
+// ipv4PrefixBits of them for IPv4 and ipv6PrefixBits for IPv6.
+func (c *spfCheck) among(addresses []net.IPAddr, ipv4PrefixBits, ipv6PrefixBits int) bool {
 	return slices.ContainsFunc(addresses, func(candidate net.IPAddr) bool {
 		address, _ := netip.AddrFromSlice(candidate.IP)
 		address = address.Unmap()
-		bits := bits6
+		bits := ipv6PrefixBits
 		if address.Is4() {
-			bits = bits4
+			bits = ipv4PrefixBits
 		}
 		return address.Is4() == c.peer.Is4() && netip.PrefixFrom(address, bits).Masked().Contains(c.peer)
 	})
@@ -326,7 +326,7 @@ func (c *spfCheck) checkHost(domain string) string {
 			if term.mechanism == "exists" {
 				matches = slices.ContainsFunc(addresses, func(address net.IPAddr) bool { return address.IP.To4() != nil })
 			} else {
-				matches = c.among(addresses, term.bits4, term.bits6)
+				matches = c.among(addresses, term.slashBits, term.doubleSlashBits)
 			}
 		case "mx":
 			exchanges, err := c.resolver.LookupMX(c.lookups, target)
@@ -341,7 +341,7 @@ func (c *spfCheck) checkHost(domain string) string {
 				if err != nil && !notFound(err) {
 					return "temperror"
 				}
-				matches = matches || c.among(addresses, term.bits4, term.bits6)
+				matches = matches || c.among(addresses, term.slashBits, term.doubleSlashBits)
 			}
 		case "ptr":
 			matches = slices.ContainsFunc(c.validatedNames(), func(name string) bool {
