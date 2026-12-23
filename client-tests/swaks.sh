@@ -41,7 +41,7 @@ send other@example.org 'a refused line' "${encryption[@]}"
 test "$status" = 24
 test "$(ls "$work/data/INBOX")" = 1
 
-swaks --server localhost --port 4651 -4 --tls-on-connect --tls-verify --tls-ca-path "$work/certificate.pem" --auth PLAIN --auth-user me --auth-password 'a password of the test' \
+swaks --server localhost --port 4651 -4 --helo client.example --tls-on-connect --tls-verify --tls-ca-path "$work/certificate.pem" --auth PLAIN --auth-user me --auth-password 'a password of the test' \
     --from me@example.org --to someone@client.invalid --body 'a submitted line'
 until test -z "$(ls "$work/data/queue")"; do
     sleep 0.1

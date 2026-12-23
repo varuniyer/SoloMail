@@ -84,7 +84,7 @@ func TestPebble(t *testing.T) {
 		}
 	}
 
-	// The fake deSEC account's name servers answer the container's lookups, and each write of a
+	// The fake deSEC account's name servers answer the test's lookups, and each write of a
 	// challenge's TXT RRset reaches Pebble's challenge test server before deSEC's answer.
 	account, managementClient := startDesec(t)
 	serveDNS(t, account, "127.0.0.1:53")

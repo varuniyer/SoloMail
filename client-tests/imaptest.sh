@@ -1,12 +1,8 @@
 #!/bin/bash
-# Runs Dovecot's imaptest against the solomail binary that the first argument names, in a Debian
-# container as root. It builds imaptest's newest release and the Dovecot of that release, runs the
+# Runs Dovecot's imaptest against the solomail binary that the first argument names. It builds imaptest's newest release and the Dovecot of that release, runs the
 # scripted tests, which may fail only as the list below says, and then ten clients for 20 seconds.
 set -euo pipefail
 solomail=$(realpath "$1")
-apt-get update --quiet > /dev/null
-DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet --no-install-recommends ca-certificates git build-essential automake autoconf libtool pkg-config gettext bison flex \
-    libssl-dev zlib1g-dev python3 wget openssl > /dev/null
 source "$(dirname "$0")/start-servers.sh"
 port=9931
 printf 'a-password-of-the-test' > "$work/me-password"
@@ -18,8 +14,9 @@ tags=$(git ls-remote --tags --refs --sort=-version:refname https://github.com/do
 release=$(head -n 1 <<< "$tags" | cut -d / -f 3)
 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$release" https://github.com/dovecot/core.git "$work/core"
 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$release" https://github.com/dovecot/imaptest.git "$work/imaptest"
-# The build omits debugging information, which takes most of its disk space.
-(cd "$work/core" && ./autogen.sh && ./configure --without-shared-libs --disable-dependency-tracking CFLAGS='-O0 -g0' && make --jobs "$(nproc)") > "$work/build.log" 2>&1 || {
+# The build omits debugging information, which takes most of its disk space. -fPIC lets Fedora's linker place
+# Dovecot's static libraries in a position-independent imaptest.
+(cd "$work/core" && ./autogen.sh && ./configure --without-shared-libs --disable-dependency-tracking CFLAGS='-O0 -g0 -fPIC' && make --jobs "$(nproc)") > "$work/build.log" 2>&1 || {
     tail -n 50 "$work/build.log"
     exit 1
 }

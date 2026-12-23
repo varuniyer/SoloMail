@@ -1,6 +1,6 @@
 # solomail
 
-solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. It publishes an MTA-STS policy and a DANE TLSA record, so senders can require TLS and pin the certificate's key. The binary holds solomail's own code and Go's standard library alone, which a step of CI requires, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
+solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. It publishes an MTA-STS policy and a DANE TLSA record, so senders can require TLS and pin the certificate's key. The binary holds solomail's own code and Go's standard library alone, which one of the checks in [Builds](docs/builds.md) confirms, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
 ## Quickstart
 
@@ -57,5 +57,5 @@ curl --cacert certificate.pem --user me 'imaps://localhost:9930/INBOX;UID=1'
 - [Relay](docs/relay.md) covers the attempts to hand a queued message to the relay and the notice of a failure.
 - [Running it](docs/running.md) shows the command with every flag that it requires, the password hash, and the flags that set limits.
 - [Storage](docs/storage.md) describes the files of the mailboxes and of the queue.
-- [Builds and releases](docs/builds-and-releases.md) covers the workflow, the releases, and the system call lists.
+- [Builds](docs/builds.md) covers the Go release, the modules, the checks, and the system call lists.
 - [Tests](docs/tests.md) names what each test compares the code with.
