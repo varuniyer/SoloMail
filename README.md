@@ -1,4 +1,4 @@
-# solomail
+# SoloMail
 
 solomail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. It publishes an MTA-STS policy and a DANE TLSA record, so senders can require TLS and pin the certificate's key. The binary holds solomail's own code and Go's standard library alone, which one of the checks in [Builds](docs/builds.md) confirms, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
@@ -9,7 +9,7 @@ These steps start a server on loopback, deliver one message to it, and read the 
 1. Build the binary:
 
 ```
-go build
+go build -o solomail
 ```
 
 2. Make a certificate for `localhost`, a DKIM key, and the hash of a password that you type at the prompt of `solomail hash`, which hides the typed characters:

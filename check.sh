@@ -36,7 +36,7 @@ static_checks() {
     [ -z "$unformatted" ] || { echo "gofmt would change these files: $unformatted"; exit 1; }
     go vet ./...
     packages=$(go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' .)
-    [ "$packages" = solomail ] || { echo "packages from outside the standard library: $packages"; exit 1; }
+    [ "$packages" = SoloMail ] || { echo "packages from outside the standard library: $packages"; exit 1; }
     go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 }
 
