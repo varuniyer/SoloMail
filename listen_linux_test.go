@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -184,6 +185,35 @@ func TestInheritedSocketsServeSubmissionAndIMAP(t *testing.T) {
 			answered("b LOGIN me \""+typedPassword+"\"\r\n", "b OK")
 			answered("c SELECT INBOX\r\n", "c OK")
 		})
+	}
+}
+
+func TestInheritedSocketServesSMTPBehindAProxy(t *testing.T) {
+	smtpFile, listening := listeningFile(t, "tcp4", "0.0.0.0:0")
+	command, _, _ := inheritingCommand(t, []*os.File{smtpFile}, "-tls-ended-by-proxy", "-listen", "fd/3",
+		"-submission-listen", "127.0.0.1:0", "-imap-listen", "127.0.0.1:0")
+	var logged bytes.Buffer
+	command.Stderr = &logged
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	smtpFile.Close()
+	t.Cleanup(func() {
+		command.Process.Kill()
+		command.Wait()
+		if t.Failed() {
+			t.Logf("solomail logged %q", &logged)
+		}
+	})
+	connection, err := net.Dial("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(listening.(*net.TCPAddr).Port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	connection.SetDeadline(time.Now().Add(20 * time.Second))
+	greeting, err := bufio.NewReader(connection).ReadString('\n')
+	if err != nil || !strings.HasPrefix(greeting, "220 ") {
+		t.Errorf("the server greeted with %q, %v", greeting, err)
 	}
 }
 

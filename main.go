@@ -337,7 +337,7 @@ func main() {
 		}
 		return
 	}
-	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
+	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on, or fd/N for a listening stream socket inherited as descriptor N")
 	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on, or fd/N for a listening stream socket inherited as descriptor N")
 	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on, or fd/N for a listening stream socket inherited as descriptor N")
 	tlsEndedByProxy := flag.Bool("tls-ended-by-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on Unix sockets and loopback addresses alone")
@@ -384,11 +384,12 @@ func main() {
 	// because a listener's own descriptor takes the lowest free number.
 	const proxyRefusal = "With -tls-ended-by-proxy, solomail serves submission and IMAP on Unix sockets and loopback addresses alone, unlike %s."
 	var sockets []*os.File
-	for _, address := range []string{*submissionListen, *imapListen} {
+	for index, address := range []string{*listen, *submissionListen, *imapListen} {
 		number, inherits := strings.CutPrefix(address, "fd/")
 		if !inherits {
 			host, _, err := net.SplitHostPort(address)
-			if ip := net.ParseIP(host); *tlsEndedByProxy && (err != nil || ip == nil || !ip.IsLoopback()) {
+			// SMTP, the first address, keeps STARTTLS behind a proxy, so it takes any address.
+			if ip := net.ParseIP(host); index > 0 && *tlsEndedByProxy && (err != nil || ip == nil || !ip.IsLoopback()) {
 				log.Fatalf(proxyRefusal, address)
 			}
 			continue
@@ -411,7 +412,7 @@ func main() {
 		}
 		// The listener holds a duplicate, so a second flag that names this descriptor finds it closed.
 		socket.Close()
-		if address, overTCP := listener.Addr().(*net.TCPAddr); *tlsEndedByProxy && overTCP && !address.IP.IsLoopback() {
+		if address, overTCP := listener.Addr().(*net.TCPAddr); *tlsEndedByProxy && overTCP && !address.IP.IsLoopback() && socket.Name() != *listen {
 			log.Fatalf(proxyRefusal, socket.Name()+" on "+address.String())
 		}
 		inherited[socket.Name()] = listener
@@ -505,17 +506,19 @@ func main() {
 	if _, err := submitting.signer.signatureField(nil, nil, time.Now()); err != nil {
 		log.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", *listen)
+	listenOn := func(address string) (net.Listener, error) {
+		if listener, found := inherited[address]; found {
+			return listener, nil
+		}
+		return net.Listen("tcp", address)
+	}
+	listener, err := listenOn(*listen)
 	if err != nil {
 		log.Fatal(err)
 	}
 	// Submission and IMAP speak TLS from the first byte, unless a proxy ends it.
 	listenForUser := func(address string) (net.Listener, error) {
-		listener, found := inherited[address]
-		var err error
-		if !found {
-			listener, err = net.Listen("tcp", address)
-		}
+		listener, err := listenOn(address)
 		if err != nil || *tlsEndedByProxy {
 			return listener, err
 		}
