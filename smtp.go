@@ -38,8 +38,8 @@ type server struct {
 	newSession      func(*serverConnection) session
 }
 
-// A serverConnection is what a session knows of its client: the peer's address, the name that the
-// client's last HELO or EHLO gave, the TLS session, and whether the account has logged in.
+// A serverConnection is what a session knows of its client: the peer's TCP address, which is nil over a
+// Unix socket, the client's last HELO or EHLO name, the TLS session, and whether the account has logged in.
 type serverConnection struct {
 	peer          *net.TCPAddr
 	helo          string
@@ -88,7 +88,9 @@ func (smtpService *server) serve(listener net.Listener) error {
 // order, at the latest when it has read every byte, which is what PIPELINING asks for (RFC 2920).
 func (smtpService *server) serveConnection(socket net.Conn) {
 	defer func() { socket.Close() }()
-	connection := &serverConnection{peer: socket.RemoteAddr().(*net.TCPAddr)}
+	// Only submission takes a Unix socket, and its sessions read no peer address.
+	peer, _ := socket.RemoteAddr().(*net.TCPAddr)
+	connection := &serverConnection{peer: peer}
 	reader, writer := bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(socket)
 	var active session
 	flush := func() bool {

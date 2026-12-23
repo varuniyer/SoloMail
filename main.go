@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -337,9 +338,9 @@ func main() {
 		return
 	}
 	listen := flag.String("listen", "127.0.0.1:2525", "address to serve SMTP on")
-	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on")
-	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on")
-	tlsEndedByProxy := flag.Bool("tls-ended-by-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on loopback addresses alone")
+	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on, or fd/N for a listening stream socket inherited as descriptor N")
+	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on, or fd/N for a listening stream socket inherited as descriptor N")
+	tlsEndedByProxy := flag.Bool("tls-ended-by-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on Unix sockets and loopback addresses alone")
 	imapConnections := flag.Int("imap-connections", 50, "number of IMAP clients to speak with at a time")
 	dataDirectory := flag.String("data-directory", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
@@ -378,13 +379,42 @@ func main() {
 	if (*mtaSTSTLSListen == "") != (*mtaSTSDomains == "") || *mtaSTSTLSListen != "" && *desecTokenFile == "" {
 		log.Fatal("solomail takes -mta-sts-tls-listen and -mta-sts-domains together, and only with -desec-token.")
 	}
-	if *tlsEndedByProxy {
-		for _, address := range []string{*submissionListen, *imapListen} {
+	// solomail takes each inherited socket before it opens a file of its own, which could take the number
+	// of a descriptor that the parent left out. It checks every number before it makes a listener,
+	// because a listener's own descriptor takes the lowest free number.
+	const proxyRefusal = "With -tls-ended-by-proxy, solomail serves submission and IMAP on Unix sockets and loopback addresses alone, unlike %s."
+	var sockets []*os.File
+	for _, address := range []string{*submissionListen, *imapListen} {
+		number, inherits := strings.CutPrefix(address, "fd/")
+		if !inherits {
 			host, _, err := net.SplitHostPort(address)
-			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-				log.Fatalf("With -tls-ended-by-proxy, solomail serves submission and IMAP on loopback addresses alone, unlike %s.", address)
+			if ip := net.ParseIP(host); *tlsEndedByProxy && (err != nil || ip == nil || !ip.IsLoopback()) {
+				log.Fatalf(proxyRefusal, address)
 			}
+			continue
 		}
+		descriptor, err := strconv.ParseUint(number, 10, 31)
+		socketType := 0
+		if err == nil {
+			socketType, err = syscall.GetsockoptInt(int(descriptor), syscall.SOL_SOCKET, syscall.SO_TYPE)
+		}
+		if err != nil || socketType != syscall.SOCK_STREAM {
+			log.Fatalf("%s must name a listening stream socket that solomail inherits.", address)
+		}
+		sockets = append(sockets, os.NewFile(uintptr(descriptor), address))
+	}
+	inherited := map[string]net.Listener{}
+	for _, socket := range sockets {
+		listener, err := net.FileListener(socket)
+		if err != nil {
+			log.Fatal(err)
+		}
+		// The listener holds a duplicate, so a second flag that names this descriptor finds it closed.
+		socket.Close()
+		if address, overTCP := listener.Addr().(*net.TCPAddr); *tlsEndedByProxy && overTCP && !address.IP.IsLoopback() {
+			log.Fatalf(proxyRefusal, socket.Name()+" on "+address.String())
+		}
+		inherited[socket.Name()] = listener
 	}
 	opened, err := openStore(*dataDirectory)
 	if err != nil {
@@ -481,10 +511,15 @@ func main() {
 	}
 	// Submission and IMAP speak TLS from the first byte, unless a proxy ends it.
 	listenForUser := func(address string) (net.Listener, error) {
-		if *tlsEndedByProxy {
-			return net.Listen("tcp", address)
+		listener, found := inherited[address]
+		var err error
+		if !found {
+			listener, err = net.Listen("tcp", address)
 		}
-		return tls.Listen("tcp", address, encryption)
+		if err != nil || *tlsEndedByProxy {
+			return listener, err
+		}
+		return tls.NewListener(listener, encryption), nil
 	}
 	submissionListener, err := listenForUser(*submissionListen)
 	if err != nil {

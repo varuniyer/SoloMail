@@ -1,0 +1,266 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"net"
+	client "net/smtp"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// inheritingCommand returns a solomail process that inherits the files as descriptors 3 and on, with the
+// arguments after those that a server requires, its data directory, and the settings of a TLS client.
+func inheritingCommand(t *testing.T, files []*os.File, arguments ...string) (*exec.Cmd, string, *tls.Config) {
+	directory := t.TempDir()
+	certificate, trusted := testCertificate(t, net.IPv4(127, 0, 0, 1))
+	_, dkimKey, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedDKIMKey, err := x509.MarshalPKCS8PrivateKey(dkimKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedCertificateKey, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passwordHash, err := hashPassword(typedPassword, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{
+		"certificate":     pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}),
+		"certificate-key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedCertificateKey}),
+		"dkim-key":        pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encodedDKIMKey}),
+		"password-hash":   []byte(passwordHash + "\n"),
+		"relay-password":  []byte("unused\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(directory, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := filepath.Join(directory, "data")
+	command := exec.Command(os.Args[0], append([]string{"-listen", "127.0.0.1:0", "-data-directory", data, "-hostname", serverName,
+		"-recipients", "me@example.org", "-user", "me", "-password-hash", filepath.Join(directory, "password-hash"),
+		"-certificate", filepath.Join(directory, "certificate"), "-certificate-key", filepath.Join(directory, "certificate-key"),
+		"-dkim-domain", "example.org", "-dkim-selector", "selector", "-dkim-key", filepath.Join(directory, "dkim-key"),
+		"-relay", "127.0.0.1:1", "-relay-user", "me@example.org", "-relay-password", filepath.Join(directory, "relay-password")}, arguments...)...)
+	command.Env = append(os.Environ(), "SOLOMAIL_TEST_RUNS_THE_COMMAND=1")
+	command.ExtraFiles = files
+	return command, data, &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}
+}
+
+// listeningFile returns a new listening socket of the network as a file, and the address that reaches
+// it. The file is then the test's one descriptor of the socket.
+func listeningFile(t *testing.T, network, address string) (*os.File, net.Addr) {
+	listener, err := net.Listen(network, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if unixListener, overUnix := listener.(*net.UnixListener); overUnix {
+		unixListener.SetUnlinkOnClose(false)
+	}
+	file, err := listener.(interface{ File() (*os.File, error) }).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { file.Close() })
+	return file, listener.Addr()
+}
+
+func TestInheritedSocketsServeSubmissionAndIMAP(t *testing.T) {
+	for name, served := range map[string]struct {
+		network         string
+		tlsEndedByProxy bool
+	}{
+		"Unix sockets behind a proxy":         {"unix", true},
+		"loopback TCP sockets behind a proxy": {"tcp", true},
+		"Unix sockets with TLS":               {"unix", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var files []*os.File
+			var addresses []net.Addr
+			for _, socketName := range []string{"submission", "imap"} {
+				address := "127.0.0.1:0"
+				if served.network == "unix" {
+					address = filepath.Join(t.TempDir(), socketName)
+				}
+				file, listening := listeningFile(t, served.network, address)
+				files, addresses = append(files, file), append(addresses, listening)
+			}
+			arguments := []string{"-submission-listen", "fd/3", "-imap-listen", "fd/4"}
+			if served.tlsEndedByProxy {
+				arguments = append(arguments, "-tls-ended-by-proxy")
+			}
+			command, data, encryption := inheritingCommand(t, files, arguments...)
+			var logged bytes.Buffer
+			command.Stderr = &logged
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range files {
+				file.Close()
+			}
+			t.Cleanup(func() {
+				command.Process.Kill()
+				command.Wait()
+				if t.Failed() {
+					t.Logf("solomail logged %q", &logged)
+				}
+			})
+			dial := func(address net.Addr) net.Conn {
+				connection, err := net.Dial(address.Network(), address.String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { connection.Close() })
+				connection.SetDeadline(time.Now().Add(20 * time.Second))
+				if !served.tlsEndedByProxy {
+					return tls.Client(connection, encryption)
+				}
+				return connection
+			}
+
+			// net/smtp's PLAIN login takes a connection without TLS only to the host name localhost.
+			submitting, err := client.NewClient(dial(addresses[0]), "localhost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			login := client.PlainAuth("", "me", typedPassword, "localhost")
+			if !served.tlsEndedByProxy {
+				// Over TLS that the client opened itself, net/smtp sees the encryption only in this server information.
+				login = authentication{login}
+			}
+			if err := submitting.Auth(login); err != nil {
+				t.Fatal(err)
+			}
+			message := "From: me@example.org\r\nSubject: over an inherited socket\r\n\r\nA line.\r\n"
+			if code := send(t, submitting, "me@example.org", []string{"friend@example.com"}, message); code != 250 {
+				t.Fatalf("the server answered %d", code)
+			}
+			queued, err := filepath.Glob(filepath.Join(data, queueName, "*.message"))
+			if err != nil || len(queued) != 1 {
+				t.Fatalf("the queue holds %v, %v", queued, err)
+			}
+			content, err := os.ReadFile(queued[0])
+			protocol := "ESMTPSA; "
+			if !served.tlsEndedByProxy {
+				protocol = "ESMTPSA (TLS 1.3 "
+			}
+			if err != nil || !strings.HasPrefix(string(content), "Received: by "+serverName+" with "+protocol) {
+				t.Errorf("the queued message begins with %q, %v", content, err)
+			}
+
+			reading := dial(addresses[1])
+			replies := bufio.NewReader(reading)
+			answered := func(command, start string) {
+				if _, err := reading.Write([]byte(command)); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					line, err := replies.ReadString('\n')
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.HasPrefix(line, start) {
+						return
+					}
+				}
+			}
+			answered("", "* OK")
+			answered("a LOGIN me wrong\r\n", "a NO")
+			answered("b LOGIN me \""+typedPassword+"\"\r\n", "b OK")
+			answered("c SELECT INBOX\r\n", "c OK")
+		})
+	}
+}
+
+// authentication makes an SMTP login see a connection as encrypted, which it is below the client.
+type authentication struct{ client.Auth }
+
+func (login authentication) Start(server *client.ServerInfo) (string, []byte, error) {
+	server.TLS = true
+	return login.Auth.Start(server)
+}
+
+func TestInheritedDescriptorsThatStopTheStart(t *testing.T) {
+	unixFile := func(t *testing.T) *os.File {
+		file, _ := listeningFile(t, "unix", filepath.Join(t.TempDir(), "socket"))
+		return file
+	}
+	loopbackFile := func(t *testing.T) *os.File {
+		file, _ := listeningFile(t, "tcp", "127.0.0.1:0")
+		return file
+	}
+	datagramFile := func(t *testing.T) *os.File {
+		descriptor, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := os.NewFile(uintptr(descriptor), "datagram socket")
+		t.Cleanup(func() { file.Close() })
+		return file
+	}
+	regularFile := func(t *testing.T) *os.File {
+		file, err := os.Create(filepath.Join(t.TempDir(), "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { file.Close() })
+		return file
+	}
+	everyAddress := func(network, address string) func(*testing.T) *os.File {
+		return func(t *testing.T) *os.File {
+			file, _ := listeningFile(t, network, address)
+			return file
+		}
+	}
+	type openFiles = []func(*testing.T) *os.File
+	const proxy, notStream = "Unix sockets and loopback addresses alone", "must name a listening stream socket"
+	for name, refused := range map[string]struct {
+		files            openFiles
+		submission, imap string
+		refusal          string
+	}{
+		"submission on every IPv4 address": {openFiles{everyAddress("tcp4", "0.0.0.0:0"), unixFile}, "fd/3", "fd/4", proxy},
+		"IMAP on every IPv4 address":       {openFiles{unixFile, everyAddress("tcp4", "0.0.0.0:0")}, "fd/3", "fd/4", proxy},
+		"IMAP on every address":            {openFiles{loopbackFile, everyAddress("tcp", ":0")}, "fd/3", "fd/4", proxy},
+		"an address to listen on":          {openFiles{unixFile}, "fd/3", "0.0.0.0:0", proxy},
+		"a datagram socket":                {openFiles{datagramFile, unixFile}, "fd/3", "fd/4", notStream},
+		"a file":                           {openFiles{unixFile, regularFile}, "fd/3", "fd/4", notStream},
+		"a descriptor left out":            {openFiles{unixFile}, "fd/3", "fd/4", notStream},
+		"a number that is no descriptor":   {openFiles{unixFile}, "fd/3", "fd/-1", notStream},
+		"one descriptor for both":          {openFiles{unixFile}, "fd/3", "fd/3", "bad file descriptor"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var files []*os.File
+			for _, open := range refused.files {
+				files = append(files, open(t))
+			}
+			command, _, _ := inheritingCommand(t, files, "-tls-ended-by-proxy", "-submission-listen", refused.submission, "-imap-listen", refused.imap)
+			var logged bytes.Buffer
+			command.Stderr = &logged
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			// A server that starts after all runs until the timer ends it, and then logs no refusal.
+			timer := time.AfterFunc(10*time.Second, func() { command.Process.Kill() })
+			defer timer.Stop()
+			if err := command.Wait(); err == nil || !strings.Contains(logged.String(), refused.refusal) {
+				t.Errorf("solomail ended with %v and logged %q", err, &logged)
+			}
+		})
+	}
+}
