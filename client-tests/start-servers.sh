@@ -19,7 +19,7 @@ serve() {
 
 # await returns once each loopback port of its arguments takes a connection.
 await() {
-    until (for awaited; do exec 3<> "/dev/tcp/127.0.0.1/$awaited"; done) 2> /dev/null; do
+    until (for awaited; do exec 3<> "/dev/tcp/127.0.0.1/$awaited" || exit 1; done) 2> /dev/null; do
         sleep 0.1
     done
 }

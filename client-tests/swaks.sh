@@ -15,7 +15,7 @@ SSL_CERT_FILE="$work/certificate.pem" serve me -listen 127.0.0.1:2526 -submissio
     -relay localhost:4652 -relay-user relay-user -relay-password "$work/relay-user-password" -dkim-domain example.org
 # The hash's prefix names its algorithm and its iteration count.
 test "$(cut -d '$' -f 1-3 "$work/me-password-hash")" = '$pbkdf2-sha256$i=600000'
-await 2526 4652
+await 2526 4651 4652
 # The sender's domain is under .invalid, for which DNS holds no record, so SPF and DMARC find none.
 # send passes its arguments after the second to swaks and stores swaks's exit status.
 send() {
