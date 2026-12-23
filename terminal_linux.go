@@ -6,7 +6,7 @@ import (
 	"unsafe"
 )
 
-// These are the requests of the ioctl system call that read and write a terminal's settings.
+// These are the requests that read and write a terminal's settings.
 const (
 	readTerminalSettings  = syscall.TCGETS
 	writeTerminalSettings = syscall.TCSETS

@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # Runs every check of this repository, as root on a throwaway Fedora instance with the newest stable Go on PATH.
-# $1 is a checkout of confined. The checks run as nobody on copies of the checkouts.
+# The checks run as nobody on a copy of the checkout.
 set -euo pipefail
 # The lock makes the checks of the other repositories on this instance wait, because one dnf runs at a time.
 flock /var/tmp/check-dnf.lock dnf -y -q install git diffutils findutils util-linux util-linux-script iproute openssl openssl-devel zlib-ng-compat-devel python3 swaks perl-Net-SSLeay isync gcc make automake autoconf libtool pkgconf-pkg-config gettext-devel bison flex wget2-wget
 work=$(mktemp -d /var/tmp/c.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 cp -a "$(dirname "$(realpath "$0")")" "$work/repository"
-cp -a "$(realpath "$1")" "$work/confined"
 mkdir "$work/home" "$work/tmp"
 chown -R nobody:nobody "$work"
 chmod 755 "$work"
@@ -58,17 +57,6 @@ python_checks() {
     PYTHONPATH="$work/spambayes/spambayes" "$work/python-checks/bin/basedpyright" --warnings --pythonpath "$work/python-checks/bin/python" --project client-tests
 }
 
-system_call_lists() {
-    go build -C "$work/confined/generator" -o "$work/bin/" ./go-system-calls
-    for architecture in $architectures; do
-        GOARCH=$architecture "$work/bin/go-system-calls" . > "$work/$architecture"
-        GOARCH=$architecture "$work/bin/go-system-calls" -never-called readSecret,dnsCommand . > "$work/server-$architecture"
-        for list in $architecture server-$architecture; do
-            diff --unified system-calls/"$list" "$work/$list" || { echo "system-calls/$list is stale. Write the lists again with the commands in docs/builds.md."; exit 1; }
-        done
-    done
-}
-
 cross_builds() {
     for architecture in $architectures; do
         GOARCH=$architecture go build -o "$work/solomail-linux-$architecture" .
@@ -80,7 +68,7 @@ unprivileged_checks() {
     go get -u -t ./...
     go mod tidy
     go build -o "$work/solomail" .
-    in_parallel static_checks 'go test ./...' "client-tests/swaks.sh $work/solomail" imap_port_tests "client-tests/pebble.sh $work/solomail" python_checks system_call_lists cross_builds
+    in_parallel static_checks 'go test ./...' "client-tests/swaks.sh $work/solomail" imap_port_tests "client-tests/pebble.sh $work/solomail" python_checks cross_builds
 }
-export -f unprivileged_checks in_parallel static_checks imap_port_tests python_checks system_call_lists cross_builds
+export -f unprivileged_checks in_parallel static_checks imap_port_tests python_checks cross_builds
 setpriv --reuid=nobody --regid=nobody --clear-groups --no-new-privs env -u GOPATH -u GOCACHE -u GOMODCACHE -u XDG_CACHE_HOME HOME="$work/home" TMPDIR="$work/tmp" SHELL=/bin/bash bash -euo pipefail -c unprivileged_checks

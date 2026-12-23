@@ -57,5 +57,5 @@ curl --cacert certificate.pem --user me 'imaps://localhost:9930/INBOX;UID=1'
 - [Relay](docs/relay.md) covers the attempts to hand a queued message to the relay and the notice of a failure.
 - [Running it](docs/running.md) shows the command with every flag that it requires, the password hash, and the flags that set limits.
 - [Storage](docs/storage.md) describes the files of the mailboxes and of the queue.
-- [Builds](docs/builds.md) covers the Go release, the modules, the checks, and the system call lists.
+- [Builds](docs/builds.md) covers the Go release, the modules, and the checks.
 - [Tests](docs/tests.md) names what each test compares the code with.
