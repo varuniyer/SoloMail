@@ -1,6 +1,6 @@
 # DNS records
 
-`solomail dns` writes the DNS records of a mail server to [deSEC](https://desec.io), the one DNS provider that solomail speaks with, and creates the deSEC token of the server. You run it on your own machine, which needs no access to the server:
+`solomail dns` writes the DNS records of a mail server to [deSEC](https://desec.io), the one DNS provider that SoloMail speaks with, and creates the deSEC token of the server. You run it on your own machine, which needs no access to the server:
 
 ```
 openssl pkey -in dkim-key.pem -pubout -out dkim-public-key.pem
