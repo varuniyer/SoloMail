@@ -1,6 +1,6 @@
 # Submission
 
-- solomail serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener, unless `-tls-ended-by-proxy` is set (see [Running it](running.md)).
+- SoloMail serves a second listener for the mail that its user sends. The listener speaks TLS from the first byte, as port 465 does (RFC 8314), with the certificate of the SMTP listener, unless `-tls-ended-by-proxy` is set (see [Running it](running.md)).
 - It offers AUTH with the PLAIN mechanism (RFC 4954) for one account, whose name is `-user` and whose password has the hash in the file that `-password-hash` names. A login with another name or another password gets a 535 reply, and MAIL before a login gets a 530 reply.
 - The MAIL FROM address and the address of the message's one `From` header must each be an address that `-recipients` accepts. Any other message gets a 550 reply.
 - It answers 550 to a message that holds a CR or an LF outside of a CRLF, because the relay would receive that byte.
