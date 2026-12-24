@@ -40,9 +40,9 @@ static_checks() {
     go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 }
 
-# mbsync.sh and imaptest.sh listen on the same ports.
+# The mbsync test and imaptest.sh listen on the same ports.
 imap_port_tests() {
-    client-tests/mbsync.sh "$work/solomail"
+    go run ./client-tests mbsync "$work/solomail"
     client-tests/imaptest.sh "$work/solomail"
 }
 
@@ -68,7 +68,7 @@ unprivileged_checks() {
     go get -u -t ./...
     go mod tidy
     go build -o "$work/solomail" .
-    in_parallel static_checks 'go test ./...' "client-tests/swaks.sh $work/solomail" imap_port_tests "client-tests/pebble.sh $work/solomail" python_checks cross_builds
+    in_parallel static_checks 'go test ./...' "go run ./client-tests swaks $work/solomail" imap_port_tests "client-tests/pebble.sh $work/solomail" python_checks cross_builds
 }
 export -f unprivileged_checks in_parallel static_checks imap_port_tests python_checks cross_builds
 setpriv --reuid=nobody --regid=nobody --clear-groups --no-new-privs env -u GOPATH -u GOCACHE -u GOMODCACHE -u XDG_CACHE_HOME HOME="$work/home" TMPDIR="$work/tmp" SHELL=/bin/bash bash -euo pipefail -c unprivileged_checks
