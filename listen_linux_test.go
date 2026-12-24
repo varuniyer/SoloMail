@@ -81,6 +81,17 @@ func listeningFile(t *testing.T, network, address string) (*os.File, net.Addr) {
 	return file, listener.Addr()
 }
 
+// socketPath returns a path for a Unix socket in a new directory. t.TempDir names its directory after the
+// test, which can pass the 107 bytes that a socket's path holds.
+func socketPath(t *testing.T, name string) string {
+	directory, err := os.MkdirTemp("", "socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	return filepath.Join(directory, name)
+}
+
 func TestInheritedSocketsServeSubmissionAndIMAP(t *testing.T) {
 	for name, served := range map[string]struct {
 		network         string
@@ -96,7 +107,7 @@ func TestInheritedSocketsServeSubmissionAndIMAP(t *testing.T) {
 			for _, socketName := range []string{"submission", "imap"} {
 				address := "127.0.0.1:0"
 				if served.network == "unix" {
-					address = filepath.Join(t.TempDir(), socketName)
+					address = socketPath(t, socketName)
 				}
 				file, listening := listeningFile(t, served.network, address)
 				files, addresses = append(files, file), append(addresses, listening)
@@ -227,7 +238,7 @@ func (login authentication) Start(server *client.ServerInfo) (string, []byte, er
 
 func TestInheritedDescriptorsThatStopTheStart(t *testing.T) {
 	unixFile := func(t *testing.T) *os.File {
-		file, _ := listeningFile(t, "unix", filepath.Join(t.TempDir(), "socket"))
+		file, _ := listeningFile(t, "unix", socketPath(t, "socket"))
 		return file
 	}
 	loopbackFile := func(t *testing.T) *os.File {
