@@ -47,13 +47,13 @@ imap_port_tests() {
 }
 
 python_checks() {
-    client-tests/spambayes.sh | tee "$work/spambayes.log"
+    go run ./client-tests spambayes | tee "$work/spambayes.log"
     grep -q -- '^--- PASS: TestSpamBayes ' "$work/spambayes.log"
-    client-tests/fetch-python.sh "$work/python"
+    go run ./client-tests fetch-python "$work/python"
     "$work/python/bin/python3" -m venv "$work/python-checks"
     "$work/python-checks/bin/pip" install --quiet ruff basedpyright pydantic
     "$work/python-checks/bin/ruff" format --no-cache --check client-tests
-    client-tests/fetch-spambayes.sh "$work/spambayes"
+    go run ./client-tests fetch-spambayes "$work/spambayes"
     PYTHONPATH="$work/spambayes/spambayes" "$work/python-checks/bin/basedpyright" --warnings --pythonpath "$work/python-checks/bin/python" --project client-tests
 }
 

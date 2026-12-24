@@ -36,7 +36,7 @@
 
 ## Measurements
 
-`client-tests/spam-corpus.sh` fetches two corpora into a temporary directory and runs `TestSpamCorpus` on each. The test trains through the files as the server does, under the limits above, and scores each tenth of a corpus with a filter that the other nine tenths trained. The corpora's messages hold the headers of their own deliveries alone, so the measurement covers every token except the authentication results. A run on the development machine gave these verdicts for the 6,046 messages of the [SpamAssassin public corpus](https://spamassassin.apache.org/old/publiccorpus/):
+`go run ./client-tests spam-corpus` fetches two corpora into a temporary directory and runs `TestSpamCorpus` on each. The test trains through the files as the server does, under the limits above, and scores each tenth of a corpus with a filter that the other nine tenths trained. The corpora's messages hold the headers of their own deliveries alone, so the measurement covers every token except the authentication results. A run on the development machine gave these verdicts for the 6,046 messages of the [SpamAssassin public corpus](https://spamassassin.apache.org/old/publiccorpus/):
 
 | Set | Messages | `spam` | `unsure` | `ham` |
 | --- | --- | --- | --- | --- |

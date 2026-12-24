@@ -11,7 +11,7 @@ import (
 
 var spamCorpus = flag.String("spam-corpus", "", "directory whose subdirectories hold one message per file, spam where the subdirectory's name holds \"spam\" and ham elsewhere")
 
-// TestSpamCorpus measures the filter on the corpus of -spam-corpus, which client-tests/spam-corpus.sh
+// TestSpamCorpus measures the filter on the corpus of -spam-corpus, which go run ./client-tests spam-corpus
 // fetches. It logs the verdicts and the scores of a ten-fold cross-validation for each
 // subdirectory, and the verdicts of filters that few messages trained.
 func TestSpamCorpus(t *testing.T) {

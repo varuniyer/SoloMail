@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-var spamBayes = flag.String("spambayes", "", "directory that holds SpamBayes's spambayes package, which client-tests/spambayes.sh fetches")
+var spamBayes = flag.String("spambayes", "", "directory that holds SpamBayes's spambayes package, which the spambayes client test fetches")
 
 // TestSpamBayes gives generated inputs to the filter's score and to SpamBayes's own code, which
 // client-tests/spambayes.py runs, and requires the same chi-square probabilities, token
