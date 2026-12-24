@@ -12,8 +12,11 @@ import (
 // mePassword is the password of meServer's one user.
 const mePassword = "a-password-of-the-test"
 
+// imapPort is the IMAP port of meServer, which the mbsync and imaptest tests share.
+const imapPort = "9931"
+
 // meServer starts the solomail whose one mailbox the IMAP tests use, with imapPort as its IMAP port.
-func meServer(solomail, work, imapPort string) (*serverGroup, error) {
+func meServer(solomail, work string) (*serverGroup, error) {
 	running, err := newServers(solomail, work)
 	if err != nil {
 		return nil, err
@@ -58,8 +61,7 @@ func onlyFile(pattern string) (string, error) {
 // mbsync synchronizes two Maildir trees with solomail through isync's mbsync, and fails unless a message, a mailbox,
 // a flag, and a deletion that one tree gains each reach the server's data directory and the other tree.
 func mbsync(solomail, work string) error {
-	imapPort := "9931"
-	running, err := meServer(solomail, work, imapPort)
+	running, err := meServer(solomail, work)
 	if err != nil {
 		return err
 	}
@@ -73,7 +75,7 @@ func mbsync(solomail, work string) error {
 		if err := os.WriteFile(work+"/mbsyncrc", []byte(configuration), 0o600); err != nil {
 			return err
 		}
-		return run("mbsync", "--config", work+"/mbsyncrc", "--all", "--quiet")
+		return run(nil, "mbsync", "--config", work+"/mbsyncrc", "--all", "--quiet")
 	}
 	for _, directory := range []string{"first/INBOX/cur", "first/INBOX/new", "first/INBOX/tmp", "first/Lists/Go/cur", "first/Lists/Go/new", "first/Lists/Go/tmp", "second"} {
 		if err := os.MkdirAll(work+"/"+directory, 0o755); err != nil {

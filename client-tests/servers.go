@@ -22,10 +22,10 @@ type serverGroup struct {
 }
 
 func newServers(solomail, work string) (*serverGroup, error) {
-	err := run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+	err := run(nil, "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
 		"-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-keyout", work+"/key.pem", "-out", work+"/certificate.pem")
 	if err == nil {
-		err = run("openssl", "genpkey", "-algorithm", "ed25519", "-out", work+"/dkim-key.pem")
+		err = run(nil, "openssl", "genpkey", "-algorithm", "ed25519", "-out", work+"/dkim-key.pem")
 	}
 	return &serverGroup{solomail: solomail, work: work, exited: make(chan error, 8)}, err
 }

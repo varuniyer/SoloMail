@@ -24,11 +24,11 @@ import (
 )
 
 // TestPebble runs the solomail binary against Pebble and Pebble's challenge test server with the
-// files that client-tests/pebble.sh puts into the directory that SOLOMAIL_PEBBLE names.
+// files that client-tests/pebble.go puts into the directory that SOLOMAIL_PEBBLE names.
 func TestPebble(t *testing.T) {
 	files := os.Getenv("SOLOMAIL_PEBBLE")
 	if files == "" {
-		t.Skip("client-tests/pebble.sh runs this test")
+		t.Skip("go run ./client-tests pebble runs this test")
 	}
 	work := t.TempDir()
 	write := func(name string, content []byte) string {

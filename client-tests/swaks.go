@@ -85,7 +85,7 @@ func swaks(solomail, work string) error {
 	if err := requireEntries(inbox, "1"); err != nil {
 		return err
 	}
-	err = run("swaks", "--server", "localhost", "--port", submissionPort, "-4", "--helo", "client.example", "--tls-on-connect", "--tls-verify",
+	err = run(nil, "swaks", "--server", "localhost", "--port", submissionPort, "-4", "--helo", "client.example", "--tls-on-connect", "--tls-verify",
 		"--tls-ca-path", certificate, "--auth", "PLAIN", "--auth-user", "me", "--auth-password", password,
 		"--from", "me@example.org", "--to", "someone@client.invalid", "--body", "a submitted line")
 	if err != nil {

@@ -11,9 +11,9 @@ import (
 	"strings"
 )
 
-// run runs a command with its standard output and error going to this program's.
-func run(name string, arguments ...string) error {
+func run(env []string, name string, arguments ...string) error {
 	command := exec.Command(name, arguments...)
+	command.Env = append(os.Environ(), env...)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("%s: %w", strings.Join(command.Args, " "), err)
@@ -22,9 +22,12 @@ func run(name string, arguments ...string) error {
 }
 
 func runTest(arguments []string) error {
-	serverTests := map[string]func(solomail, work string) error{"swaks": swaks, "mbsync": mbsync}
+	if len(arguments) == 3 && arguments[0] == "pebble-namespace" {
+		return pebbleNamespace(arguments[1], arguments[2])
+	}
+	serverTests := map[string]func(solomail, work string) error{"swaks": swaks, "mbsync": mbsync, "imaptest": imaptest, "pebble": pebble}
 	if len(arguments) != 2 || serverTests[arguments[0]] == nil {
-		return errors.New("usage: go run ./client-tests swaks|mbsync <solomail binary>")
+		return errors.New("usage: go run ./client-tests swaks|mbsync|imaptest|pebble <solomail binary>")
 	}
 	solomail, err := filepath.Abs(arguments[1])
 	if err != nil {
