@@ -72,7 +72,14 @@ subscribe: lsub "" $mailbox${sep}%
 subscribe: lsub "" $mailbox${sep}%
 subscribe: lsub "" $mailbox${sep}%
 subscribe: lsub "" $mailbox${sep}*`
-	running, err := meServer(solomail, work)
+	// imaptest allows 30 seconds for each response, and solomail answers a change after the disk holds it. The
+	// server's data and imaptest's logs stay in memory, so responses arrive in time while other processes fill the disk.
+	runDirectory, err := os.MkdirTemp("/dev/shm", "solomail-imaptest.")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(runDirectory)
+	running, err := meServer(solomail, runDirectory)
 	if err != nil {
 		return err
 	}
@@ -96,14 +103,14 @@ subscribe: lsub "" $mailbox${sep}*`
 		return err
 	}
 	runClients := func(name string, arguments ...string) (string, int, error) {
-		log, err := os.Create(work + "/" + name)
+		log, err := os.Create(runDirectory + "/" + name)
 		if err != nil {
 			return "", 0, err
 		}
 		defer log.Close()
 		command := exec.Command(work+"/imaptest/src/imaptest", append([]string{"host=127.0.0.1", "port=" + imapPort, "ssl",
-			"ssl_ca_file=" + work + "/certificate.pem", "user=me", "pass=" + mePassword}, arguments...)...)
-		command.Dir, command.Stdout, command.Stderr = work, log, log
+			"ssl_ca_file=" + runDirectory + "/certificate.pem", "user=me", "pass=" + mePassword}, arguments...)...)
+		command.Dir, command.Stdout, command.Stderr = runDirectory, log, log
 		err = command.Run()
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {
