@@ -102,7 +102,7 @@ func (clientSession *submissionSession) data(content []byte) *reply {
 	if bytes.ContainsAny(bytes.ReplaceAll(content, []byte("\r\n"), nil), "\r\n") {
 		return &reply{550, "5.6.0 Each line of the message must end with CRLF, and a CR or an LF must stand nowhere else."}
 	}
-	fields, afterHeader := splitHeader(content)
+	fields, afterHeader, _ := splitHeader(content)
 	from, found := fromAddress(fields)
 	if !found {
 		return fromRefusal

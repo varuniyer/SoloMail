@@ -92,6 +92,7 @@ type imapServer struct {
 	messageTimeout time.Duration
 	loginPause     time.Duration
 	connections    chan struct{}
+	largeMessages  *largeMessages
 }
 
 func (imapService *imapServer) serve(listener net.Listener) error {
@@ -313,6 +314,8 @@ func (imapService *imapServer) serveConnection(socket net.Conn) {
 		return flags, true
 	}
 
+	large := largeCount{bound: imapService.largeMessages}
+	defer large.end()
 	authenticated, ending := false, false
 	failedLogins, commands := 0, 0
 	untagged("OK [CAPABILITY %s] solomail is ready.", imapCapabilities)
@@ -322,6 +325,7 @@ commands:
 		if authenticated {
 			wait = imapService.idleTimeout
 		}
+		large.end()
 		line, complete := readLine(wait)
 		if !complete {
 			return
@@ -347,6 +351,25 @@ commands:
 				}
 				untagged("BYE The command is larger than this server takes.")
 				return
+			}
+			if size > largeMessageBytes && !large.begin() {
+				// The bytes of a literal that skips the continuation request are on their way, so the
+				// session reads past them and past the line that ends the command.
+				if marker[2] != "" {
+					socket.SetReadDeadline(time.Now().Add(imapService.messageTimeout))
+					if _, err := io.CopyN(io.Discard, reader, size); err != nil {
+						return
+					}
+					if line, complete = readLine(imapService.timeout); !complete {
+						return
+					}
+					if literalMarker.MatchString(line) {
+						untagged("BYE The server holds as many large messages as it takes at a time.")
+						return
+					}
+				}
+				fmt.Fprintf(writer, "%s NO [UNAVAILABLE] The server holds as many large messages as it takes at a time.\r\n", words[0])
+				continue commands
 			}
 			if marker[2] == "" {
 				fmt.Fprint(writer, "+ Send the literal.\r\n")
@@ -1016,7 +1039,7 @@ commands:
 					if err != nil {
 						continue
 					}
-					root = parseEntity(content, "text/plain", 0)
+					root = parseEntity(content, "text/plain")
 				}
 				var data []string
 				for _, item := range items {
@@ -1108,7 +1131,7 @@ commands:
 				matches := key.matches(uint32(index+1), uint32(len(searched)), searched[len(searched)-1].UID, stored, func() (entity, bool) {
 					if !parsed {
 						content, err := os.ReadFile(paths[index])
-						root, found, parsed = parseEntity(content, "text/plain", 0), err == nil, true
+						root, found, parsed = parseEntity(content, "text/plain"), err == nil, true
 					}
 					return root, found
 				})

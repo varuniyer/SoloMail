@@ -53,11 +53,26 @@ func sha256Of(content []byte) []byte {
 func dkimCanonicalBody(afterHeader []byte, relaxed bool) []byte {
 	body := bytes.TrimPrefix(bytes.TrimPrefix(afterHeader, []byte("\r")), []byte("\n"))
 	if relaxed {
-		lines := bytes.Split(body, []byte("\r\n"))
-		for index, line := range lines {
-			lines[index] = bytes.TrimRight(whitespaceRun.ReplaceAll(line, []byte(" ")), " ")
+		canonical := make([]byte, 0, len(body)+2)
+		for more := true; more; {
+			var line []byte
+			line, body, more = bytes.Cut(body, []byte("\r\n"))
+			spaced := false
+			for _, octet := range line {
+				if octet == ' ' || octet == '\t' {
+					spaced = true
+					continue
+				}
+				if spaced {
+					canonical, spaced = append(canonical, ' '), false
+				}
+				canonical = append(canonical, octet)
+			}
+			if more {
+				canonical = append(canonical, "\r\n"...)
+			}
 		}
-		body = bytes.Join(lines, []byte("\r\n"))
+		body = canonical
 	}
 	for bytes.HasSuffix(body, []byte("\r\n")) {
 		body = body[:len(body)-2]

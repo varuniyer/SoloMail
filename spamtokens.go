@@ -41,7 +41,7 @@ func textOf(encoded []byte) string {
 // tokenize returns the tokens of a message, each once, in the order of the message. An
 // Authentication-Results field counts only under the identifier of the server's own hostname.
 func tokenize(content []byte, hostname string) []string {
-	root := parseEntity(content[:min(len(content), tokenizedBytes)], "text/plain", 0)
+	root := parseEntity(content[:min(len(content), tokenizedBytes)], "text/plain")
 	var tokens []string
 	held := map[string]bool{}
 	add := func(tag, text string) {

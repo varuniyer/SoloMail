@@ -4,7 +4,7 @@ import "testing"
 
 func TestEntityOfAMultipartMessage(t *testing.T) {
 	root := parseEntity([]byte("From: Someone <someone@example.com>\r\nSubject: two parts\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"+
-		"--b\r\n\r\nA line of text.\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"), "text/plain", 0)
+		"--b\r\n\r\nA line of text.\r\n--b\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"), "text/plain")
 	if structure := bodyStructure(root, false); structure != `(("text" "plain" NIL NIL NIL "7BIT" 15 0)("application" "octet-stream" NIL NIL NIL "base64" 4) "mixed")` {
 		t.Errorf("the body structure is %s", structure)
 	}

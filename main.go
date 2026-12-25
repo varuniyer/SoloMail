@@ -138,10 +138,15 @@ type headerField struct {
 	bytes []byte
 }
 
+// headerBytes is the length of the longest header that the server takes, and of the part of any
+// header that splitHeader reads fields from, which bounds the memory that the fields take.
+const headerBytes = 1 << 18
+
 // splitHeader returns the fields of the message's header and the rest of the message from the
 // header's empty line on. A field is a line with the lines after it that begin with a space or a tab.
-func splitHeader(content []byte) ([]headerField, []byte) {
-	var fields []headerField
+// The fields are those that end within headerBytes, and whole is true where they are all of them.
+func splitHeader(content []byte) (fields []headerField, afterHeader []byte, whole bool) {
+	read := 0
 	for len(content) > 0 && content[0] != '\r' && content[0] != '\n' {
 		length := 0
 		for length < len(content) && (length == 0 || content[length] == ' ' || content[length] == '\t') {
@@ -151,15 +156,17 @@ func splitHeader(content []byte) ([]headerField, []byte) {
 			}
 			length += lineLength
 		}
-		name, value, _ := bytes.Cut(content[:length], []byte(":"))
-		fields = append(fields, headerField{
-			name:  strings.ToLower(string(bytes.TrimSpace(name))),
-			value: strings.NewReplacer("\r", "", "\n", "").Replace(string(value)),
-			bytes: content[:length],
-		})
+		if read += length; read <= headerBytes {
+			name, value, _ := bytes.Cut(content[:length], []byte(":"))
+			fields = append(fields, headerField{
+				name:  strings.ToLower(string(bytes.TrimSpace(name))),
+				value: strings.NewReplacer("\r", "", "\n", "").Replace(string(value)),
+				bytes: content[:length],
+			})
+		}
 		content = content[length:]
 	}
-	return fields, content
+	return fields, content, read <= headerBytes
 }
 
 // fromAddress returns the address of the From field when the fields hold exactly one From field
@@ -198,7 +205,7 @@ func (receivingSession *deliverySession) data(content []byte) *reply {
 	}
 	spfResult := checkSPF(lookups, receivingSession.resolver, receivingSession.connection.peer.IP, receivingSession.connection.helo, receivingSession.sender[:max(atSignIndex, 0)], spfDomain)
 	results := []authenticationResult{{"spf", spfResult, []authenticationProperty{spfProperty}}}
-	fields, afterHeader := splitHeader(content)
+	fields, afterHeader, _ := splitHeader(content)
 	// A message that ends inside its header has no body for a signature to cover.
 	var verifications []dkimVerification
 	if len(afterHeader) == 0 {
@@ -528,7 +535,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	serving := server{hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
+	large := newLargeMessages()
+	serving := server{largeMessages: large, hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
 	submissionServing := serving
 	submissionServing.account, submissionServing.tlsEndedByProxy, submissionServing.newSession = &account, *tlsEndedByProxy, submitting.newSession
 	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
@@ -538,7 +546,7 @@ func main() {
 	}
 	// RFC 3501 section 5.4 asks for 30 minutes before a logged-in client's connection times out.
 	go func() {
-		log.Fatal((&imapServer{account: &account, store: opened, filter: receiving.filter, messageBytes: *messageBytes, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
+		log.Fatal((&imapServer{largeMessages: large, account: &account, store: opened, filter: receiving.filter, messageBytes: *messageBytes, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
 			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
 	}()
 	if *mtaSTSListen != "" {

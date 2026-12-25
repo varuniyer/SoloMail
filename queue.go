@@ -260,7 +260,7 @@ func (deliveryQueue *queue) deliverNotice(name string, queued envelope) error {
 	if err != nil {
 		return err
 	}
-	_, afterHeader := splitHeader(content)
+	_, afterHeader, _ := splitHeader(content)
 	notice := fmt.Sprintf("Return-Path: <>\r\nFrom: Mail Delivery System <MAILER-DAEMON@%s>\r\nTo: <%s>\r\nSubject: A message that you sent failed to reach a recipient\r\n"+
 		"Date: %s\r\nMessage-ID: <%s@%s>\r\nAuto-Submitted: auto-replied\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"+
 		"solomail has stopped offering a message that you sent to the relay for the recipients below. Any other recipient of the message is one that the relay took it for.\r\n\r\n",

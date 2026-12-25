@@ -25,12 +25,22 @@ type entity struct {
 }
 
 // entityDepth is the number of entities that parseEntity reads inside one another. An entity
-// below that depth is one without children.
-const entityDepth = 20
+// below that depth is one without children. entityCount is the number of entities that it reads
+// of one message, past which it leaves parts out.
+const (
+	entityDepth = 20
+	entityCount = 1000
+)
 
-// parseEntity reads an entity whose header may name no media type, which then is the default type.
-func parseEntity(content []byte, defaultType string, depth int) entity {
-	fields, body := splitHeader(content)
+// parseEntity reads a message, whose header may name no media type, which then is the default type.
+func parseEntity(content []byte, defaultType string) entity {
+	left := entityCount - 1
+	return parseEntityAt(content, defaultType, 0, &left)
+}
+
+// parseEntityAt reads an entity at the depth, and left counts the entities that it may still read.
+func parseEntityAt(content []byte, defaultType string, depth int, left *int) entity {
+	fields, body, _ := splitHeader(content)
 	if bytes.HasPrefix(body, []byte("\r\n")) {
 		body = body[2:]
 	} else if bytes.HasPrefix(body, []byte("\n")) {
@@ -44,10 +54,16 @@ func parseEntity(content []byte, defaultType string, depth int) entity {
 		}
 	}
 	boundary := parsed.parameters["boundary"]
+	child := func(content []byte, childType string) {
+		if *left > 0 {
+			*left--
+			parsed.children = append(parsed.children, parseEntityAt(content, childType, depth+1, left))
+		}
+	}
 	switch {
 	case depth == entityDepth:
 	case parsed.mediaType == "message/rfc822":
-		parsed.children = []entity{parseEntity(body, "text/plain", depth+1)}
+		child(body, "text/plain")
 	case strings.HasPrefix(parsed.mediaType, "multipart/") && boundary != "":
 		childType := "text/plain"
 		if parsed.mediaType == "multipart/digest" {
@@ -55,7 +71,7 @@ func parseEntity(content []byte, defaultType string, depth int) entity {
 		}
 		// begun is where the part in progress starts while inPart holds.
 		begun, inPart := 0, false
-		for offset := 0; offset < len(body); {
+		for offset := 0; offset < len(body) && *left > 0; {
 			next := len(body)
 			if lineEnd := bytes.IndexByte(body[offset:], '\n'); lineEnd >= 0 {
 				next = offset + lineEnd + 1
@@ -65,7 +81,7 @@ func parseEntity(content []byte, defaultType string, depth int) entity {
 				if len(afterDelimiter) == 0 || string(afterDelimiter) == "--" {
 					if inPart {
 						// The line break before a delimiter belongs to the delimiter (RFC 2046 section 5.1.1).
-						parsed.children = append(parsed.children, parseEntity(bytes.TrimSuffix(bytes.TrimSuffix(body[begun:offset], []byte("\n")), []byte("\r")), childType, depth+1))
+						child(bytes.TrimSuffix(bytes.TrimSuffix(body[begun:offset], []byte("\n")), []byte("\r")), childType)
 					}
 					begun, inPart = next, len(afterDelimiter) == 0
 					if !inPart {
@@ -76,7 +92,7 @@ func parseEntity(content []byte, defaultType string, depth int) entity {
 			offset = next
 		}
 		if inPart {
-			parsed.children = append(parsed.children, parseEntity(body[begun:], childType, depth+1))
+			child(body[begun:], childType)
 		}
 	}
 	return parsed
@@ -244,7 +260,7 @@ func imapEnvelope(fields []headerField) string {
 			if field.name != name || len(entries) == 0 {
 				continue
 			}
-			list := ""
+			var list strings.Builder
 			for _, entry := range entries {
 				personal, route := "NIL", "NIL"
 				if entry.name != "" {
@@ -255,14 +271,14 @@ func imapEnvelope(fields []headerField) string {
 				}
 				switch {
 				case entry.groupStart:
-					list += fmt.Sprintf("(NIL NIL %s NIL)", imapString(entry.mailbox))
+					fmt.Fprintf(&list, "(NIL NIL %s NIL)", imapString(entry.mailbox))
 				case entry.groupEnd:
-					list += "(NIL NIL NIL NIL)"
+					list.WriteString("(NIL NIL NIL NIL)")
 				default:
-					list += fmt.Sprintf("(%s %s %s %s)", personal, route, imapString(entry.mailbox), imapString(entry.host))
+					fmt.Fprintf(&list, "(%s %s %s %s)", personal, route, imapString(entry.mailbox), imapString(entry.host))
 				}
 			}
-			return "(" + list + ")", true
+			return "(" + list.String() + ")", true
 		}
 		return "NIL", false
 	}

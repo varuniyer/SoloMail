@@ -32,7 +32,7 @@ func rsaSigningKey(t *testing.T, bits int) (crypto.Signer, string) {
 
 // verifiedBySolomail returns the results of verifyDKIM for the message's signatures with the resolver's TXT records.
 func verifiedBySolomail(resolver fakeResolver, message string) []dkimVerification {
-	fields, afterHeader := splitHeader([]byte(message))
+	fields, afterHeader, _ := splitHeader([]byte(message))
 	return verifyDKIM(func(name string) ([]string, error) { return resolver.LookupTXT(context.Background(), name) }, fields, afterHeader, time.Now())
 }
 
@@ -177,7 +177,7 @@ func TestDKIMAgreesWithAnotherImplementationOnGeneratedMessages(t *testing.T) {
 			HeaderCanonicalization: canonicalization(), BodyCanonicalization: canonicalization()}); err != nil {
 			t.Fatal(err)
 		}
-		fields, afterHeader := splitHeader([]byte(message))
+		fields, afterHeader, _ := splitHeader([]byte(message))
 		signatureField, err := dkimSigner{"example.org", selector, key}.signatureField(fields, afterHeader, time.Now())
 		if err != nil {
 			t.Fatal(err)

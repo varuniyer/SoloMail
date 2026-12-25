@@ -124,7 +124,7 @@ func startWithTimeouts(t *testing.T, resolver fakeResolver, timeout, messageTime
 		t.Fatal(err)
 	}
 	certificate, trusted := testCertificate(t, listener.Addr().(*net.TCPAddr).IP)
-	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
+	serving := &server{largeMessages: newLargeMessages(), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
 		encryption: &tls.Config{Certificates: []tls.Certificate{certificate}},
 		newSession: (&backend{hostname: serverName, store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}}).newSession}
 	go serving.serve(listener)
@@ -722,7 +722,7 @@ func TestSplitHeader(t *testing.T) {
 		{"", nil, ""},
 	} {
 		var fields []field
-		returned, afterHeader := splitHeader([]byte(split.message))
+		returned, afterHeader, _ := splitHeader([]byte(split.message))
 		for _, found := range returned {
 			fields = append(fields, field{found.name, found.value, string(found.bytes)})
 		}
@@ -742,7 +742,7 @@ func TestFromAddress(t *testing.T) {
 		"From: unreadable\r\n":                                       "",
 		"Sender: a@example.com\r\n":                                  "",
 	} {
-		fields, _ := splitHeader([]byte(header))
+		fields, _, _ := splitHeader([]byte(header))
 		if from, found := fromAddress(fields); from != address || found != (address != "") {
 			t.Errorf("fromAddress returned %q, %v for %q", from, found, header)
 		}

@@ -160,7 +160,7 @@ func startSubmission(t *testing.T) *submissionServers {
 	}
 	startedServers.queue.now = func() time.Time { return startedServers.clock }
 	key, record := signingKey(t)
-	serving := &server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account,
+	serving := &server{largeMessages: newLargeMessages(), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account,
 		newSession: (&submission{recipients: map[string]bool{"me@example.org": true, "example.net": true}, signer: dkimSigner{"example.org", "selector", key}, queue: startedServers.queue}).newSession}
 	go serving.serve(listeners[0])
 	t.Cleanup(func() { listeners[0].Close() })
@@ -449,7 +449,7 @@ func TestSubmissionWithTLSEndedByAProxyTakesALoginInPlainText(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	go (&server{hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account, tlsEndedByProxy: true,
+	go (&server{largeMessages: newLargeMessages(), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, account: &account, tlsEndedByProxy: true,
 		newSession: (&submission{recipients: map[string]bool{"me@example.org": true}, signer: dkimSigner{"example.org", "selector", key}, queue: queued}).newSession}).serve(listener)
 	connection, err := client.Dial(listener.Addr().String())
 	if err != nil {

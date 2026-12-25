@@ -35,6 +35,7 @@ type server struct {
 	encryption      *tls.Config
 	account         *account
 	tlsEndedByProxy bool
+	largeMessages   *largeMessages
 	newSession      func(*serverConnection) session
 }
 
@@ -95,6 +96,8 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 	var active session
 	flush := func() bool { return writer.Flush() == nil }
 	defer flush()
+	large := largeCount{bound: smtpService.largeMessages}
+	defer large.end()
 	answer := func(code int, text string) {
 		fmt.Fprintf(writer, "%d %s\r\n", code, text)
 	}
@@ -280,6 +283,7 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 			socket.SetReadDeadline(time.Now().Add(smtpService.messageTimeout))
 			var content []byte
 			size := int64(0)
+			refused := false
 			// begun holds the bytes of a line's start while they can still become the line ".\r\n", and
 			// lastKept holds the last two bytes of the message so far, which are CRLF where a line starts
 			// (RFC 5321 section 2.3.8).
@@ -298,16 +302,25 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 				// A dot that begins any other line is the one that the client put before the line's own
 				// first dot (RFC 5321 section 4.5.2), so it stays out of the message.
 				kept := strings.TrimPrefix(begun, ".") + string(octet)
-				if size += int64(len(kept)); size <= smtpService.messageBytes {
+				if size += int64(len(kept)); size > largeMessageBytes && !refused && !large.begin() {
+					refused, content = true, nil
+				}
+				if size <= smtpService.messageBytes && !refused {
 					content = append(content, kept...)
 				}
 				begun, lastKept = "", (lastKept + kept)[len(kept):]
 			}
-			if size > smtpService.messageBytes {
+			switch _, _, whole := splitHeader(content); {
+			case size > smtpService.messageBytes:
 				answer(tooLarge.code, tooLarge.text)
-			} else if answerOrRefuse(active.data(content), 250, "2.0.0 The disk holds the message.") {
+			case refused:
+				answer(452, "4.3.1 The server holds as many large messages as it takes at a time.")
+			case !whole:
+				answer(552, "5.3.4 The message's header is larger than this server takes.")
+			case answerOrRefuse(active.data(content), 250, "2.0.0 The disk holds the message."):
 				commands = 0
 			}
+			large.end()
 			reset()
 		case "RSET":
 			reset()

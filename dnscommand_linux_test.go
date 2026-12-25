@@ -375,12 +375,12 @@ func TestDNSCommandPublishesDKIMKeysThatVerifyASignature(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The verifier reads the key from the record that the fake account holds for the selector.
-		fields, afterHeader := splitHeader([]byte("From: me@example.org\r\nSubject: a signed message\r\n\r\nA line of text.\r\n"))
+		fields, afterHeader, _ := splitHeader([]byte("From: me@example.org\r\nSubject: a signed message\r\n\r\nA line of text.\r\n"))
 		signature, err := dkimSigner{"example.org", "selector", key}.signatureField(fields, afterHeader, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		signatureFields, _ := splitHeader([]byte(signature))
+		signatureFields, _, _ := splitHeader([]byte(signature))
 		lookup := func(name string) ([]string, error) {
 			if name != "selector._domainkey.example.org" {
 				t.Errorf("the verifier looked up %s", name)
