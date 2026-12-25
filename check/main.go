@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // repositoryName names the copy of the checkout in the work directory.
@@ -32,7 +33,7 @@ func unprivilegedChecks(work string) error {
 	runClientTest := func(log io.Writer, name string) error {
 		return run(log, repository, nil, clientTests, name, solomail)
 	}
-	return inParallel([]check{
+	checks := []check{
 		{"static_checks", func(log io.Writer) error {
 			if err := gofmt(log, repository); err != nil {
 				return err
@@ -92,7 +93,22 @@ func unprivilegedChecks(work string) error {
 			}
 			return nil
 		}},
-	})
+	}
+	// By default Go may spend the whole fuzz time minimizing one new input, so each gets one execution.
+	listing, err := capturedOutput(os.Stdout, repository, nil, "go", "test", "-list", ".", ".")
+	if err != nil {
+		return err
+	}
+	// The list also names the other tests and ends with the package's result line.
+	for _, target := range strings.Fields(listing) {
+		if !strings.HasPrefix(target, "Fuzz") {
+			continue
+		}
+		checks = append(checks, check{"fuzz " + target, func(log io.Writer) error {
+			return run(log, repository, nil, "go", "test", "-run", "^$", "-fuzz", "^"+target+"$", "-fuzztime", "60s", "-fuzzminimizetime", "1x", ".")
+		}})
+	}
+	return inParallel(checks)
 }
 
 func main() {
