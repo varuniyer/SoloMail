@@ -309,18 +309,20 @@ func TestPebble(t *testing.T) {
 		}
 		return err == nil
 	})
+	onlyTheRecord := func() bool { return slices.Equal(tlsaRecords(), []string{record}) }
 	// servedByEach returns the one certificate that each listener must serve for the host name,
 	// for the key of the TLSA record.
 	servedByEach := func() *x509.Certificate {
 		t.Helper()
 		certificates := servedCertificates()
 		for protocol, certificate := range certificates {
-			if !certificate.Equal(certificates["IMAP"]) || !bytes.Equal(certificate.RawSubjectPublicKeyInfo, first.RawSubjectPublicKeyInfo) || !slices.Equal(tlsaRecords(), []string{record}) {
+			if !certificate.Equal(certificates["IMAP"]) || !bytes.Equal(certificate.RawSubjectPublicKeyInfo, first.RawSubjectPublicKeyInfo) || !onlyTheRecord() {
 				t.Errorf("%s serves %v for the key %x under the TLSA RRset %v", protocol, certificate.SerialNumber, sha256.Sum256(certificate.RawSubjectPublicKeyInfo), tlsaRecords())
 			}
 		}
 		return certificates["IMAP"]
 	}
+	await(10*time.Second, "the TLSA RRset's one record", onlyTheRecord)
 	second := servedByEach()
 	if !strings.Contains(state().Chains["mail.example.org"], string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: second.Raw}))) {
 		t.Error("the start after the hour serves another certificate than the stored one")
