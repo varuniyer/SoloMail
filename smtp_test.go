@@ -108,6 +108,28 @@ func TestCommandAfterSTARTTLSInOnePacketGetsNoReply(t *testing.T) {
 	closed(t, text)
 }
 
+// A line that arrives in pieces holds back the flush, and the replies that fill the write buffer go out after it.
+func TestRepliesToPipelinedCommandsOutliveTheLastFlushsTimeout(t *testing.T) {
+	address, _, _ := startWithTimeouts(t, fakeResolver{}, shortTimeout, messageTimeout)
+	text := plainText(t, address)
+	const greetings = 40
+	// The two pauses together pass the server's timeout, and each one alone stays within it.
+	for _, piece := range []string{"NOOP\r\nNOO", "P\r\n" + strings.Repeat("EHLO client.example\r\n", greetings)} {
+		time.Sleep(shortTimeout * 3 / 5)
+		if _, err := text.W.WriteString(piece); err != nil {
+			t.Fatal(err)
+		}
+		if err := text.W.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index := range 2 + greetings {
+		if _, _, err := text.ReadResponse(250); err != nil {
+			t.Fatalf("reply %d of %d failed: %v", index+1, 2+greetings, err)
+		}
+	}
+}
+
 func TestCommandLineMustBeShortAndEndWithCRLF(t *testing.T) {
 	address, _, _ := start(t, fakeResolver{})
 	text := plainText(t, address)

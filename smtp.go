@@ -91,12 +91,9 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 	// Only submission takes a Unix socket, and its sessions read no peer address.
 	peer, _ := socket.RemoteAddr().(*net.TCPAddr)
 	connection := &serverConnection{peer: peer}
-	reader, writer := bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(socket)
+	reader, writer := bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(timedConnection{socket, smtpService.timeout})
 	var active session
-	flush := func() bool {
-		socket.SetWriteDeadline(time.Now().Add(smtpService.timeout))
-		return writer.Flush() == nil
-	}
+	flush := func() bool { return writer.Flush() == nil }
 	defer flush()
 	answer := func(code int, text string) {
 		fmt.Fprintf(writer, "%d %s\r\n", code, text)
@@ -109,7 +106,7 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 			return false
 		}
 		socket, connection.tlsState, connection.helo = encrypted, encrypted.ConnectionState(), ""
-		reader, writer = bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(socket)
+		reader, writer = bufio.NewReaderSize(socket, lineBytes), bufio.NewWriter(timedConnection{socket, smtpService.timeout})
 		active = smtpService.newSession(connection)
 		return true
 	}
