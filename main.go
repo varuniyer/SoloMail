@@ -366,6 +366,7 @@ func main() {
 	desecAPI := flag.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
 	acmeDirectory := flag.String("acme-directory", "https://acme-v02.api.letsencrypt.org/directory", "URL of the ACME server's directory")
 	messageBytes := flag.Int64("message-bytes", 50_000_000, "number of bytes of the largest message to accept")
+	largeMessageCount := flag.Int("large-message-count", 2, "number of messages of more than 1 MiB to hold at a time, at least 1")
 	recipientLimit := flag.Int("recipient-limit", 100, "number of recipients to accept for one message")
 	timeout := flag.Duration("timeout", 5*time.Minute, "time to wait for a client to send a command or take a reply, and for the relay to answer")
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
@@ -379,6 +380,9 @@ func main() {
 	if *dataDirectory == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *largeMessageCount < 1 {
+		log.Fatal("solomail takes a -large-message-count of at least 1.")
 	}
 	if (*certificateFile == "") != (*certificateKeyFile == "") || (*desecTokenFile == "") == (*certificateFile == "") {
 		log.Fatal("solomail takes either -desec-token or both -certificate and -certificate-key.")
@@ -535,7 +539,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	large := newLargeMessages()
+	large := newLargeMessages(*largeMessageCount)
 	serving := server{largeMessages: large, hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
 	submissionServing := serving
 	submissionServing.account, submissionServing.tlsEndedByProxy, submissionServing.newSession = &account, *tlsEndedByProxy, submitting.newSession

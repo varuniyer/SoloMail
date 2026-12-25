@@ -124,7 +124,7 @@ func startWithTimeouts(t *testing.T, resolver fakeResolver, timeout, messageTime
 		t.Fatal(err)
 	}
 	certificate, trusted := testCertificate(t, listener.Addr().(*net.TCPAddr).IP)
-	serving := &server{largeMessages: newLargeMessages(), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
+	serving := &server{largeMessages: newLargeMessages(2), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout,
 		encryption: &tls.Config{Certificates: []tls.Certificate{certificate}},
 		newSession: (&backend{hostname: serverName, store: data, recipients: map[string]bool{"me@example.org": true, "example.net": true}, resolver: resolver, blocklists: []string{"blocklist.example"}}).newSession}
 	go serving.serve(listener)

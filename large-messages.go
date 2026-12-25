@@ -11,8 +11,8 @@ type largeMessages struct {
 	wait time.Duration
 }
 
-func newLargeMessages() *largeMessages {
-	return &largeMessages{held: make(chan struct{}, 2), wait: 30 * time.Second}
+func newLargeMessages(largeMessageCount int) *largeMessages {
+	return &largeMessages{held: make(chan struct{}, largeMessageCount), wait: 30 * time.Second}
 }
 
 // A largeCount is one connection's part of the bound: counted holds while its message or command in

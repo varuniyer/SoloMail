@@ -52,7 +52,7 @@ func startIMAPWithTimeouts(t testing.TB, timeout, idleTimeout, messageTimeout ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := &imapServer{largeMessages: newLargeMessages(), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: idleTimeout,
+	serving := &imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: idleTimeout,
 		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}
 	go serving.serve(listener)
 	t.Cleanup(func() { listener.Close() })
@@ -1174,7 +1174,7 @@ func FuzzIMAPSession(fuzzer *testing.F) {
 				t.Fatal(err)
 			}
 		}
-		serving := &imapServer{largeMessages: newLargeMessages(), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: timeout, messageTimeout: timeout, connections: make(chan struct{}, 1)}
+		serving := &imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: timeout, messageTimeout: timeout, connections: make(chan struct{}, 1)}
 		clientEnd, serverEnd := net.Pipe()
 		client := tls.Client(clientEnd, &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"})
 		ended := make(chan struct{})
