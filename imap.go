@@ -128,8 +128,10 @@ func (imapService *imapServer) serveConnection(socket net.Conn) {
 	reader, writer := bufio.NewReaderSize(socket, commandBytes), bufio.NewWriter(timedConnection{socket, imapService.timeout})
 	flush := func() bool { return writer.Flush() == nil }
 	defer flush()
+	// untagged writes to responses, which is memory while the session holds a mailbox's lock.
+	var responses io.Writer = writer
 	untagged := func(format string, values ...any) {
-		fmt.Fprintf(writer, "* "+format+"\r\n", values...)
+		fmt.Fprintf(responses, "* "+format+"\r\n", values...)
 	}
 	socket.SetDeadline(time.Now().Add(imapService.timeout))
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && encrypted.Handshake() != nil {
@@ -219,33 +221,44 @@ func (imapService *imapServer) serveConnection(socket net.Conn) {
 		announce(stored.Flags)
 		untagged("%d FETCH (UID %d FLAGS (%s))", position+1, stored.UID, strings.Join(stored.Flags, " "))
 	}
+	// underSelectedLock runs locked while it holds the selected mailbox's lock, and writes the untagged
+	// responses of locked after the release, so other sessions take the lock while a slow client reads.
+	underSelectedLock := func(locked func()) {
+		var composed bytes.Buffer
+		responses = &composed
+		selected.stateMutex.Lock()
+		locked()
+		selected.stateMutex.Unlock()
+		responses = writer
+		writer.Write(composed.Bytes())
+	}
 	// report tells the client what has changed in the selected mailbox since the view's last
 	// state: the flags that changed, the messages that arrived, and, where expunges is true, the
 	// messages that are gone.
 	report := func(expunges bool) {
-		selected.stateMutex.Lock()
-		defer selected.stateMutex.Unlock()
-		kept := view[:0]
-		for _, viewed := range view {
-			index, found := selected.find(viewed.uid)
-			if !found && expunges {
-				untagged("%d EXPUNGE", len(kept)+1)
-				continue
+		underSelectedLock(func() {
+			kept := view[:0]
+			for _, viewed := range view {
+				index, found := selected.find(viewed.uid)
+				if !found && expunges {
+					untagged("%d EXPUNGE", len(kept)+1)
+					continue
+				}
+				if found && selected.state.Messages[index].changes != viewed.changes {
+					viewed.changes = selected.state.Messages[index].changes
+					reportFlags(len(kept), selected.state.Messages[index])
+				}
+				kept = append(kept, viewed)
 			}
-			if found && selected.state.Messages[index].changes != viewed.changes {
-				viewed.changes = selected.state.Messages[index].changes
-				reportFlags(len(kept), selected.state.Messages[index])
+			arrived, _ := selected.find(nextUID)
+			for _, stored := range selected.state.Messages[arrived:] {
+				kept = append(kept, viewedMessage{stored.UID, stored.changes})
 			}
-			kept = append(kept, viewed)
-		}
-		arrived, _ := selected.find(nextUID)
-		for _, stored := range selected.state.Messages[arrived:] {
-			kept = append(kept, viewedMessage{stored.UID, stored.changes})
-		}
-		if arrived < len(selected.state.Messages) {
-			untagged("%d EXISTS", len(kept))
-		}
-		view, nextUID = kept, max(nextUID, selected.state.NextUID)
+			if arrived < len(selected.state.Messages) {
+				untagged("%d EXISTS", len(kept))
+			}
+			view, nextUID = kept, max(nextUID, selected.state.NextUID)
+		})
 	}
 	// remove saves the state of the selected mailbox only where it removed a message.
 	remove := func(removable func(storedMessage) bool) error {
@@ -784,48 +797,48 @@ commands:
 				break
 			}
 			flagChanges := map[uint32][2][]string{}
-			selected.stateMutex.Lock()
 			var err error
 			someChanged, overLimit := false, false
-			for _, position := range named {
-				index, found := selected.find(view[position].uid)
-				if !found {
-					continue
-				}
-				stored := &selected.state.Messages[index]
-				updated := flags
-				if operation == "+FLAGS" {
-					updated = slices.Clone(stored.Flags)
-					for _, flag := range flags {
-						if !hasFlag(updated, flag) {
-							updated = append(updated, flag)
+			underSelectedLock(func() {
+				for _, position := range named {
+					index, found := selected.find(view[position].uid)
+					if !found {
+						continue
+					}
+					stored := &selected.state.Messages[index]
+					updated := flags
+					if operation == "+FLAGS" {
+						updated = slices.Clone(stored.Flags)
+						for _, flag := range flags {
+							if !hasFlag(updated, flag) {
+								updated = append(updated, flag)
+							}
 						}
+					} else if operation == "-FLAGS" {
+						updated = slices.DeleteFunc(slices.Clone(stored.Flags), func(flag string) bool { return hasFlag(flags, flag) })
 					}
-				} else if operation == "-FLAGS" {
-					updated = slices.DeleteFunc(slices.Clone(stored.Flags), func(flag string) bool { return hasFlag(flags, flag) })
-				}
-				if len(updated) > flagLimit {
-					overLimit = true
-					continue
-				}
-				flagChanges[stored.UID] = [2][]string{stored.Flags, updated}
-				if !slices.Equal(updated, stored.Flags) {
-					selected.changes++
-					// A silent change stays unreported where the client knew the flags before it.
-					if silent && view[position].changes == stored.changes {
-						view[position].changes = selected.changes
+					if len(updated) > flagLimit {
+						overLimit = true
+						continue
 					}
-					stored.Flags, stored.changes, someChanged = updated, selected.changes, true
+					flagChanges[stored.UID] = [2][]string{stored.Flags, updated}
+					if !slices.Equal(updated, stored.Flags) {
+						selected.changes++
+						// A silent change stays unreported where the client knew the flags before it.
+						if silent && view[position].changes == stored.changes {
+							view[position].changes = selected.changes
+						}
+						stored.Flags, stored.changes, someChanged = updated, selected.changes, true
+					}
+					if !silent {
+						view[position].changes = stored.changes
+						reportFlags(position, *stored)
+					}
 				}
-				if !silent {
-					view[position].changes = stored.changes
-					reportFlags(position, *stored)
+				if someChanged {
+					err = selected.saveState()
 				}
-			}
-			if someChanged {
-				err = selected.saveState()
-			}
-			selected.stateMutex.Unlock()
+			})
 			trainByFlags(flagChanges)
 			switch {
 			case err != nil:

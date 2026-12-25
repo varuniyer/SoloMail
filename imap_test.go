@@ -1019,6 +1019,44 @@ func TestIMAPIdleSendsALargeReportAfterTheTimeout(t *testing.T) {
 	requireResponses(t, []string{idling.response()}, "* 1 FETCH (UID 1 FLAGS ("+keyword+"))")
 }
 
+func TestIMAPClientThatStopsReadingHoldsNoMailboxLock(t *testing.T) {
+	keyword := strings.Repeat("k", 5000)
+	for name, stall := range map[string]func(stalled, other *imapLines){
+		"during a report": func(stalled, other *imapLines) {
+			stalled.send("i IDLE\r\n")
+			stalled.response()
+			other.sendAndRequireOK("STORE 1 +FLAGS.SILENT (" + keyword + ")")
+		},
+		"during the responses to STORE": func(stalled, _ *imapLines) {
+			stalled.send("s STORE 1 +FLAGS (" + keyword + ")\r\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			serving, address, encryption := startIMAP(t)
+			other := loggedIn(t, address, encryption)
+			other.appendMessage("INBOX", "", testMessage)
+			other.sendAndRequireOK("SELECT INBOX")
+			// A pipe is unbuffered, so a write of the server waits until the stalled client reads it.
+			certificate, trusted := testCertificate(t, net.IPv4(127, 0, 0, 1))
+			clientEnd, serverEnd := net.Pipe()
+			// The close of the pipe itself ends the server's pending write, which a TLS close would wait behind.
+			t.Cleanup(func() { clientEnd.Close() })
+			go serving.serveConnection(tls.Server(serverEnd, &tls.Config{Certificates: []tls.Certificate{certificate}}))
+			socket := tls.Client(clientEnd, &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"})
+			stalled := &imapLines{t: t, socket: socket, reader: bufio.NewReader(socket)}
+			stalled.response()
+			stalled.sendAndRequireOK(`LOGIN ` + testUser + ` "` + testPassword + `"`)
+			stalled.sendAndRequireOK("SELECT INBOX")
+			stall(stalled, other)
+			// The first byte shows that the server is writing, and the rest of the write waits.
+			if _, err := stalled.reader.ReadByte(); err != nil {
+				t.Fatal(err)
+			}
+			other.sendAndRequireOK("STATUS INBOX (MESSAGES)")
+		})
+	}
+}
+
 // TestIMAPSessionsAndDeliveriesShareMailboxes runs sessions that change two mailboxes beside
 // deliveries, and then requires each state file to list the files of its directory.
 func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
