@@ -124,11 +124,9 @@ type fetchItem struct {
 // of connections is the number of clients that the server speaks with at a time.
 func (imapService *imapServer) serveConnection(socket net.Conn) {
 	defer socket.Close()
-	reader, writer := bufio.NewReaderSize(socket, commandBytes), bufio.NewWriter(socket)
-	flush := func() bool {
-		socket.SetWriteDeadline(time.Now().Add(imapService.timeout))
-		return writer.Flush() == nil
-	}
+	// The writer's buffer writes to the socket whenever it fills, so the socket sets each write's deadline.
+	reader, writer := bufio.NewReaderSize(socket, commandBytes), bufio.NewWriter(timedConnection{socket, imapService.timeout})
+	flush := func() bool { return writer.Flush() == nil }
 	defer flush()
 	untagged := func(format string, values ...any) {
 		fmt.Fprintf(writer, "* "+format+"\r\n", values...)
@@ -357,7 +355,6 @@ commands:
 			}
 			lines, literals = append(lines, line), append(literals, string(literal))
 		}
-		socket.SetWriteDeadline(time.Now().Add(imapService.timeout))
 		tag, verb, arguments, wellFormed := parseCommand(lines, literals)
 		if tag == "" {
 			untagged("BAD A command begins with a tag and a name.")

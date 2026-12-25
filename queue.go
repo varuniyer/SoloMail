@@ -72,7 +72,7 @@ func (connection timedConnection) Read(buffer []byte) (int, error) {
 }
 
 func (connection timedConnection) Write(buffer []byte) (int, error) {
-	connection.SetDeadline(time.Now().Add(connection.timeout))
+	connection.SetWriteDeadline(time.Now().Add(connection.timeout))
 	return connection.Conn.Write(buffer)
 }
 

@@ -998,6 +998,27 @@ func TestIMAPIdleReportsChangesAsTheyHappen(t *testing.T) {
 	}
 }
 
+// A report above the write buffer's size goes to the socket before the IDLE loop's next flush.
+func TestIMAPIdleSendsALargeReportAfterTheTimeout(t *testing.T) {
+	_, address, encryption := startIMAPWithTimeouts(t, shortTimeout, imapIdleTimeout, messageTimeout)
+	idling := loggedIn(t, address, encryption)
+	idling.appendMessage("INBOX", "", testMessage)
+	idling.sendAndRequireOK("SELECT INBOX")
+	idling.send("i IDLE\r\n")
+	if response := idling.response(); !strings.HasPrefix(response, "+ ") {
+		t.Fatalf("IDLE got %q", response)
+	}
+	time.Sleep(2 * shortTimeout)
+	changing := loggedIn(t, address, encryption)
+	changing.sendAndRequireOK("SELECT INBOX")
+	keyword := strings.Repeat("k", 5000)
+	changing.sendAndRequireOK("STORE 1 +FLAGS.SILENT (" + keyword + ")")
+	if response := idling.response(); !strings.HasPrefix(response, "* FLAGS (") || !strings.Contains(response, keyword) {
+		t.Fatalf("the idling connection got %q", response)
+	}
+	requireResponses(t, []string{idling.response()}, "* 1 FETCH (UID 1 FLAGS ("+keyword+"))")
+}
+
 // TestIMAPSessionsAndDeliveriesShareMailboxes runs sessions that change two mailboxes beside
 // deliveries, and then requires each state file to list the files of its directory.
 func TestIMAPSessionsAndDeliveriesShareMailboxes(t *testing.T) {
