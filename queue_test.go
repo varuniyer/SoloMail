@@ -110,6 +110,7 @@ func TestRelayWithoutVerifiedTLSGetsNothing(t *testing.T) {
 			}
 			t.Cleanup(func() { listener.Close() })
 			startedServers.queue.relay.address = listener.Addr().String()
+			startedServers.queue.relay.timeout = shortTimeout
 		},
 		"a closed port": func(startedServers *submissionServers) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")

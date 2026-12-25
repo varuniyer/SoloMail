@@ -31,8 +31,11 @@ const (
 	serverName     = "mail.example.org"
 	messageBytes   = 1000
 	recipientLimit = 3
-	timeout        = time.Second
-	messageTimeout = 1500 * time.Millisecond
+	// A test server outwaits a loaded machine. A test of a timeout gives its server the short one.
+	timeout             = time.Minute
+	messageTimeout      = 90 * time.Second
+	shortTimeout        = time.Second
+	shortMessageTimeout = 1500 * time.Millisecond
 )
 
 // A fakeResolver answers a TXT lookup from its records and an address lookup from its addresses,
@@ -107,6 +110,11 @@ func testCertificate(t testing.TB, address net.IP) (tls.Certificate, *x509.CertP
 // certificate for the listener's IP address and the resolver in place of DNS. It returns the
 // listener's address, the store, and a client's TLS settings that trust the certificate alone.
 func start(t *testing.T, resolver fakeResolver) (string, *store, *tls.Config) {
+	return startWithTimeouts(t, resolver, timeout, messageTimeout)
+}
+
+// startWithTimeouts is start with the server's two timeouts.
+func startWithTimeouts(t *testing.T, resolver fakeResolver, timeout, messageTimeout time.Duration) (string, *store, *tls.Config) {
 	data, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -392,13 +400,13 @@ func TestRecipientLimit(t *testing.T) {
 }
 
 func TestIdleConnectionEnds(t *testing.T) {
-	address, _, encryption := start(t, fakeResolver{})
-	connection := connect(t, address, encryption, "client.example")
+	address, _, encryption := startWithTimeouts(t, fakeResolver{}, shortTimeout, messageTimeout)
 	connected := time.Now()
+	connection := connect(t, address, encryption, "client.example")
 	if _, _, err := connection.Text.ReadCodeLine(421); err != nil {
 		t.Fatal(err)
 	}
-	if idle := time.Since(connected); idle < timeout {
+	if idle := time.Since(connected); idle < shortTimeout {
 		t.Errorf("the server ended the connection after %v", idle)
 	}
 }

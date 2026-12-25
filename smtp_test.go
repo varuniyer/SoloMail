@@ -154,7 +154,7 @@ func TestConnectionEndsAfterTooManyCommands(t *testing.T) {
 }
 
 func TestSlowMessageEndsTheConnection(t *testing.T) {
-	address, data, encryption := start(t, fakeResolver{})
+	address, data, encryption := startWithTimeouts(t, fakeResolver{}, shortTimeout, shortMessageTimeout)
 	text := encryptedText(t, address, encryption)
 	sendLineExpectingCode(t, text, "MAIL FROM:<sender@example.com>", 250)
 	sendLineExpectingCode(t, text, "RCPT TO:<me@example.org>", 250)
@@ -162,16 +162,16 @@ func TestSlowMessageEndsTheConnection(t *testing.T) {
 	began := time.Now()
 	// Each write comes inside the timeout of one command, and the writes together outlast the message timeout.
 	go func() {
-		for range 3 * messageTimeout / (timeout / 4) {
+		for range 3 * shortMessageTimeout / (shortTimeout / 4) {
 			text.W.WriteString("a")
 			text.W.Flush()
-			time.Sleep(timeout / 4)
+			time.Sleep(shortTimeout / 4)
 		}
 	}()
 	if _, _, err := text.ReadResponse(421); err != nil {
 		t.Errorf("the slow message got %v", err)
 	}
-	if waited := time.Since(began); waited < messageTimeout || waited > 2*messageTimeout {
+	if waited := time.Since(began); waited < shortMessageTimeout || waited > 2*shortMessageTimeout {
 		t.Errorf("the server waited %v for the message", waited)
 	}
 	if uids := storedUIDs(t, mailboxNamed(t, data, "INBOX")); len(uids) != 0 {

@@ -21,14 +21,20 @@ import (
 )
 
 const (
-	imapIdleTimeout = 3 * time.Second
-	imapLoginPause  = 100 * time.Millisecond
-	imapConnections = 20
+	imapIdleTimeout      = 3 * time.Minute
+	shortIMAPIdleTimeout = 3 * time.Second
+	imapLoginPause       = 100 * time.Millisecond
+	imapConnections      = 20
 )
 
 // startIMAP serves a new store over IMAP on a loopback port for the test's user. It returns the
 // server, the listener's address, and a client's TLS settings that trust the certificate alone.
 func startIMAP(t testing.TB) (*imapServer, string, *tls.Config) {
+	return startIMAPWithTimeouts(t, timeout, imapIdleTimeout, messageTimeout)
+}
+
+// startIMAPWithTimeouts is startIMAP with the server's three timeouts.
+func startIMAPWithTimeouts(t testing.TB, timeout, idleTimeout, messageTimeout time.Duration) (*imapServer, string, *tls.Config) {
 	data, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +52,7 @@ func startIMAP(t testing.TB) (*imapServer, string, *tls.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serving := &imapServer{account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: imapIdleTimeout,
+	serving := &imapServer{account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: idleTimeout,
 		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}
 	go serving.serve(listener)
 	t.Cleanup(func() { listener.Close() })
@@ -386,17 +392,19 @@ func TestIMAPServerSpeaksWithItsConnectionLimitOfClients(t *testing.T) {
 }
 
 func TestIMAPConnectionEndsAfterItsIdleTime(t *testing.T) {
-	_, address, encryption := startIMAP(t)
-	lines := dialIMAP(t, address, encryption)
+	// Each clock starts before the server's own, and the upper bound is the timeout of the other state.
+	_, address, encryption := startIMAPWithTimeouts(t, shortTimeout, imapIdleTimeout, messageTimeout)
 	connected := time.Now()
+	lines := dialIMAP(t, address, encryption)
 	lines.ended()
-	if waited := time.Since(connected); waited < timeout || waited > imapIdleTimeout {
+	if waited := time.Since(connected); waited < shortTimeout || waited > imapIdleTimeout {
 		t.Errorf("the connection without a login ended after %v", waited)
 	}
-	lines = loggedIn(t, address, encryption)
+	_, address, encryption = startIMAPWithTimeouts(t, timeout, shortIMAPIdleTimeout, shortMessageTimeout)
 	connected = time.Now()
+	lines = loggedIn(t, address, encryption)
 	lines.ended()
-	if waited := time.Since(connected); waited < imapIdleTimeout {
+	if waited := time.Since(connected); waited < shortIMAPIdleTimeout || waited > timeout {
 		t.Errorf("the connection with a login ended after %v", waited)
 	}
 	// A literal that stops arriving ends the connection as well.
@@ -980,11 +988,12 @@ func TestIMAPIdleReportsChangesAsTheyHappen(t *testing.T) {
 	idling.send("t NOOP\r\n")
 	idling.ended()
 	// An idling connection ends after the time that a logged-in client may stay silent.
+	_, address, encryption = startIMAPWithTimeouts(t, timeout, shortIMAPIdleTimeout, messageTimeout)
 	idling = loggedIn(t, address, encryption)
-	idle()
 	began := time.Now()
+	idle()
 	idling.ended()
-	if waited := time.Since(began); waited < imapIdleTimeout {
+	if waited := time.Since(began); waited < shortIMAPIdleTimeout || waited > timeout {
 		t.Errorf("the idling connection ended after %v", waited)
 	}
 }
