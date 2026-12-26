@@ -217,6 +217,32 @@ func TestDNSCommandWritesOnlyWhatAChangedFlagChanges(t *testing.T) {
 	}
 }
 
+func TestDNSCommandWritesTheOpenPGPKeyRecordsOnlyWithAKey(t *testing.T) {
+	account, managementClient := startDesec(t)
+	arguments, _ := dnsArguments(t, managementClient)
+	keyFile := filepath.Join(t.TempDir(), "public.pgp")
+	// The byte starts a Public-Key packet.
+	if err := os.WriteFile(keyFile, []byte{0xc6}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range [][]string{append(slices.Clip(arguments), "-pgp-public-key", keyFile), arguments} {
+		if _, err := runDNS(t, managementClient, run); err != nil {
+			t.Fatal(err)
+		}
+		// The second run has no key, and the records of the first stay.
+		address, caa := records(account, "example.org", "openpgpkey", "A"), records(account, "example.org", "openpgpkey", "CAA")
+		if !slices.Equal(address, []string{"127.0.0.1"}) || !slices.Equal(caa, records(account, "example.org", "mta-sts", "CAA")) || records(account, "example.net", "openpgpkey", "A") != nil {
+			t.Errorf("after %v: openpgpkey of example.org = %q and %q", run, address, caa)
+		}
+	}
+	if err := os.WriteFile(keyFile, []byte("-----BEGIN PGP PUBLIC KEY BLOCK-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runDNS(t, managementClient, append(arguments, "-pgp-public-key", keyFile)); err == nil {
+		t.Error("the command took an armored key")
+	}
+}
+
 func TestDNSCommandDeletesATokenThatAKilledRunLeft(t *testing.T) {
 	account, managementClient := startDesec(t)
 	arguments, _ := dnsArguments(t, managementClient)

@@ -37,6 +37,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	dkimPublicKeyFile := flags.String("dkim-public-key", "", "file that holds the DKIM public key in PEM")
 	certificateAuthorityDomain := flags.String("certificate-authority-domain", "letsencrypt.org", "domain name that names the certificate authority in a CAA record")
 	mtaSTSPolicy := mtaSTSFlags(flags)
+	publicKeyFile := flags.String("pgp-public-key", "", "the server's -pgp-public-key file, with which the command writes the openpgpkey records of the first domain")
 	apiURL := flags.String("desec-api", "https://desec.io/api/v1", "URL of deSEC's API")
 	if err := flags.Parse(arguments); err != nil {
 		return err
@@ -63,6 +64,15 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	policy, err := mtaSTSPolicy(*hostname)
 	if err != nil {
 		return err
+	}
+	if *publicKeyFile != "" {
+		content, err := os.ReadFile(*publicKeyFile)
+		if err == nil {
+			_, err = openPGPPublicKey(content)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	dkimPEM, err := os.ReadFile(*dkimPublicKeyFile)
 	if err != nil {
@@ -91,14 +101,22 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	// records gives the records of each RRset that the command writes, under the RRset's name and type.
 	records := map[[2]string][]string{{*hostname, "CAA"}: {`0 issue "` + *certificateAuthorityDomain + `; validationmethods=dns-01"`}}
 	domainNames := strings.FieldsFunc(*domains, listSeparator)
+	// A web server at the server's addresses answers these names, and proxies them to the server's listener.
+	webRecords := func(name string) {
+		records[[2]string{name, "A"}] = addressRecords["A"]
+		records[[2]string{name, "AAAA"}] = addressRecords["AAAA"]
+		records[[2]string{name, "CAA"}] = []string{`0 issue "` + *certificateAuthorityDomain + `; validationmethods=http-01,tls-alpn-01"`}
+	}
+	// Without the flag, the records of a key that another host publishes stay.
+	if *publicKeyFile != "" && len(domainNames) > 0 {
+		webRecords("openpgpkey." + domainNames[0])
+	}
 	for _, domain := range domainNames {
 		records[[2]string{domain, "MX"}] = []string{"10 " + *hostname + "."}
 		records[[2]string{domain, "TXT"}] = []string{txtRecord(*spf)}
 		records[[2]string{*dkimSelector + "._domainkey." + domain, "TXT"}] = []string{txtRecord(dkimRecord)}
 		records[[2]string{"_mta-sts." + domain, "TXT"}] = []string{txtRecord("v=STSv1; id=" + mtaSTSID(policy))}
-		records[[2]string{"mta-sts." + domain, "A"}] = addressRecords["A"]
-		records[[2]string{"mta-sts." + domain, "AAAA"}] = addressRecords["AAAA"]
-		records[[2]string{"mta-sts." + domain, "CAA"}] = []string{`0 issue "` + *certificateAuthorityDomain + `; validationmethods=http-01,tls-alpn-01"`}
+		webRecords("mta-sts." + domain)
 	}
 
 	secret, err := readSecret(ctx, terminal, "deSEC token that may manage tokens: ")

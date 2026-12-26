@@ -376,6 +376,7 @@ func main() {
 	mtaSTSTLSListen := flag.String("mta-sts-tls-listen", "", "address to serve the MTA-STS policy over HTTPS on, for a server with -desec-token")
 	mtaSTSDomains := flag.String("mta-sts-domains", "", "domains whose \"mta-sts\" names the certificate of -mta-sts-tls-listen holds, separated by commas")
 	mtaSTSPolicy := mtaSTSFlags(flag.CommandLine)
+	publicKeyFile := flag.String("pgp-public-key", "", "OpenPGP public key in binary form, which the listener of -mta-sts-listen serves through Web Key Directory")
 	flag.Parse()
 	if *dataDirectory == "" || *hostname == "" || *recipients == "" || *user == "" || *passwordHashFile == "" || *relayAddress == "" || *relayUser == "" || *relayPasswordFile == "" || *dkimDomain == "" || *dkimSelector == "" || *dkimKeyFile == "" {
 		flag.Usage()
@@ -389,6 +390,19 @@ func main() {
 	}
 	if (*mtaSTSTLSListen == "") != (*mtaSTSDomains == "") || *mtaSTSTLSListen != "" && *desecTokenFile == "" {
 		log.Fatal("solomail takes -mta-sts-tls-listen and -mta-sts-domains together, and only with -desec-token.")
+	}
+	var publicKey []byte
+	if *publicKeyFile != "" {
+		if *mtaSTSListen == "" {
+			log.Fatal("solomail takes -pgp-public-key only with -mta-sts-listen.")
+		}
+		content, err := os.ReadFile(*publicKeyFile)
+		if err == nil {
+			publicKey, err = openPGPPublicKey(content)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	// solomail takes each inherited socket before it opens a file of its own, which could take the number
 	// of a descriptor that the parent left out. It checks every number before it makes a listener,
@@ -558,8 +572,12 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		router := mtaSTSHandler(policy)
+		if publicKey != nil {
+			addWKDHandlers(router, publicKey)
+		}
 		go func() {
-			log.Fatal((&http.Server{Addr: *mtaSTSListen, Handler: mtaSTSHandler(policy), ReadTimeout: *timeout, WriteTimeout: *timeout}).ListenAndServe())
+			log.Fatal((&http.Server{Addr: *mtaSTSListen, Handler: router, ReadTimeout: *timeout, WriteTimeout: *timeout}).ListenAndServe())
 		}()
 	}
 	go func() {

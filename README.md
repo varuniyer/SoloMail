@@ -58,6 +58,7 @@ curl --cacert certificate.pem --user me 'imaps://localhost:9930/INBOX;UID=1'
 - [DNS records](docs/dns-records.md) covers `solomail dns`, which writes the server's DNS records to deSEC and creates the server's deSEC token.
 - [Certificates](docs/certificates.md) covers the two sources of the TLS certificate, the ACME client, the renewals, and the TLSA record.
 - [MTA-STS](docs/mta-sts.md) covers the policy that tells senders to require TLS, the listeners that serve it, and the id of its DNS record.
+- [Web Key Directory](docs/web-key-directory.md) covers the optional publication of an OpenPGP public key.
 - [Relay](docs/relay.md) covers the attempts to hand a queued message to the relay and the notice of a failure.
 - [Running it](docs/running.md) shows the command with every flag that it requires, the password hash, and the flags that set limits.
 - [Storage](docs/storage.md) describes the files of the mailboxes and of the queue.
