@@ -1,5 +1,9 @@
 # SoloMail
 
+<p><img src="docs/logo.svg" alt="The logo shows the Go gopher in a mail carrier cap holding a sealed envelope." height="220"></p>
+
+<sub>[Renée French](https://reneefrench.blogspot.com/) designed the Go gopher, and [Takuya Ueda](https://github.com/golang-samples/gopher-vector) vectorized it ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). I moved its paws and added the cap and the envelope.</sub>
+
 SoloMail is a mail server for one person's mailbox, written in Go. The name states what it serves, mail for one user. Today it receives mail over SMTP, stores each message as a file, serves the mailboxes over IMAP, and hands the messages that its user submits to an SMTP relay. It publishes an MTA-STS policy and a DANE TLSA record, so senders can require TLS and pin the certificate's key. The binary holds SoloMail's own code and Go's standard library alone, which one of the checks in [Builds](docs/builds.md) confirms, and the tests compare that code with other implementations of SMTP, IMAP, SPF, DKIM, and DMARC.
 
 ## Quickstart
