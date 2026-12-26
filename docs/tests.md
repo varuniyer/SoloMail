@@ -36,6 +36,6 @@ The `spambayes` client test fetches the Python 3 port of SpamBayes that one of i
 
 The newest ruff's formatter must leave every Python file of `client-tests/` unchanged, at the line length that `client-tests/pyproject.toml` states, and the newest basedpyright must report zero errors and zero warnings there in its `all` mode, which the same file sets. `client-tests/typings/` holds the types of what the script calls in SpamBayes, which has none of its own. basedpyright also requires the source of each module that has a stub, which [`check/`](../check/main.go) fetches and passes to it on `PYTHONPATH`.
 
-After `go build -o solomail .`, run a client test from the repository's root as `go run ./client-tests <test> ./solomail`. The `spambayes` test takes no binary. The tests need swaks, Perl's Net::SSLeay, and isync, and `imaptest` needs the tools that build Dovecot, which `go run ./check` installs.
+After `go build -o solomail .`, run a client test from the repository's root as `go run ./client-tests <test> ./solomail`. The `spambayes` test takes no binary. The tests need swaks, Perl's Net::SSLeay, and isync, and `imaptest` needs the tools that build Dovecot. A person runs the tests that [Builds](builds.md) leaves out of the check.
 
 `go run ./client-tests spam-corpus` measures the spam filter on two public corpora (see [Spam filter](spam-filter.md)). A person runs it, because it fetches 9 MB and its result is a table to read.

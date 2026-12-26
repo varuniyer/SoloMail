@@ -51,14 +51,6 @@ func unprivilegedChecks(work string) error {
 			return run(log, repository, nil, "go", "run", "golang.org/x/vuln/cmd/govulncheck@latest", "./...")
 		}},
 		{"go test ./...", func(log io.Writer) error { return run(log, repository, nil, "go", "test", "./...") }},
-		{"client-tests swaks", func(log io.Writer) error { return runClientTest(log, "swaks") }},
-		// The mbsync and imaptest tests listen on the same ports.
-		{"imap_port_tests", func(log io.Writer) error {
-			if err := runClientTest(log, "mbsync"); err != nil {
-				return err
-			}
-			return runClientTest(log, "imaptest")
-		}},
 		{"client-tests pebble", func(log io.Writer) error { return runClientTest(log, "pebble") }},
 		{"python_checks", func(log io.Writer) error {
 			var spamBayes bytes.Buffer
@@ -115,11 +107,6 @@ func main() {
 	exitOnFailure(func() error {
 		if len(os.Args) == 3 && os.Args[1] == unprivilegedFlag {
 			return unprivilegedChecks(os.Args[2])
-		}
-		err := dnfInstall("git", "diffutils", "findutils", "util-linux", "iproute", "openssl", "openssl-devel", "zlib-ng-compat-devel", "python3", "swaks",
-			"perl-Net-SSLeay", "isync", "gcc", "make", "automake", "autoconf", "libtool", "pkgconf-pkg-config", "gettext-devel", "bison", "flex", "wget2-wget")
-		if err != nil {
-			return err
 		}
 		work, err := workDirectory(map[string]string{repositoryName: "."})
 		if work != "" {

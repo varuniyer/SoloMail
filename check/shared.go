@@ -93,20 +93,6 @@ func inParallel(checks []check) error {
 	return failed
 }
 
-// dnfInstall holds a lock that the checks of the other repositories on this instance also take, because one dnf runs
-// at a time.
-func dnfInstall(packages ...string) error {
-	lock, err := os.OpenFile("/var/tmp/check-dnf.lock", os.O_RDONLY|os.O_CREATE, 0o666)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	return run(os.Stdout, "", nil, "dnf", append([]string{"-y", "-q", "install"}, packages...)...)
-}
-
 // workDirectory returns a directory that user nobody owns, outside /tmp, which is memory on Fedora. It holds a copy of each
 // source under its name, and the builds and tests of this process and its children write there.
 func workDirectory(sources map[string]string) (string, error) {
