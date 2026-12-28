@@ -1,4 +1,4 @@
-// The check commands of confined, DAVid, SoloMail, GoLogDB, and PHC-clock-sync each hold a copy of this file. Change
+// The check commands of confined, DAVid, SoloMail, Diskey, and PHC-clock-sync each hold a copy of this file. Change
 // the five copies together.
 
 package main
