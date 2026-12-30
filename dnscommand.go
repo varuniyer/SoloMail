@@ -18,6 +18,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	dns01certificates "DNS-01-certificates"
 )
 
 // runTokenName is the name of the deSEC token that one run of "solomail dns" creates for its
@@ -113,9 +115,9 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	}
 	for _, domain := range domainNames {
 		records[[2]string{domain, "MX"}] = []string{"10 " + *hostname + "."}
-		records[[2]string{domain, "TXT"}] = []string{txtRecord(*spf)}
-		records[[2]string{*dkimSelector + "._domainkey." + domain, "TXT"}] = []string{txtRecord(dkimRecord)}
-		records[[2]string{"_mta-sts." + domain, "TXT"}] = []string{txtRecord("v=STSv1; id=" + mtaSTSID(policy))}
+		records[[2]string{domain, "TXT"}] = []string{dns01certificates.TXTRecord(*spf)}
+		records[[2]string{*dkimSelector + "._domainkey." + domain, "TXT"}] = []string{dns01certificates.TXTRecord(dkimRecord)}
+		records[[2]string{"_mta-sts." + domain, "TXT"}] = []string{dns01certificates.TXTRecord("v=STSv1; id=" + mtaSTSID(policy))}
 		webRecords("mta-sts." + domain)
 	}
 
@@ -123,45 +125,45 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	if err != nil {
 		return err
 	}
-	managementClient := desec{*apiURL, secret, httpsClient(roots)}
-	tokens, err := managementClient.tokens(ctx)
+	managementClient := dns01certificates.DeSEC{APIURL: *apiURL, Secret: secret, Client: dns01certificates.HTTPSClient(roots)}
+	tokens, err := managementClient.Tokens(ctx)
 	if err != nil {
 		return err
 	}
 	// A run that a signal could not reach leaves its token, which the next run deletes here.
 	for _, token := range tokens {
 		if token.Name == runTokenName {
-			if err := managementClient.deleteToken(token.ID); err != nil {
+			if err := managementClient.DeleteToken(token.ID); err != nil {
 				return err
 			}
 		}
 	}
-	zones, err := managementClient.zones(ctx)
+	zones, err := managementClient.Zones(ctx)
 	if err != nil {
 		return err
 	}
 	// place returns the zone and the subname of a name, and the RRset of the type at that name.
 	place := func(name, rrsetType string) ([3]string, error) {
-		zone, subname, found := zoneOf(zones, name)
+		zone, subname, found := dns01certificates.ZoneOf(zones, name)
 		if !found {
 			return [3]string{}, fmt.Errorf("The deSEC account holds no zone for %s.", name)
 		}
 		return [3]string{zone, subname, rrsetType}, nil
 	}
-	wanted := map[string][]desecRRset{}
+	wanted := map[string][]dns01certificates.RRset{}
 	for _, rrset := range slices.SortedFunc(maps.Keys(records), func(first, second [2]string) int { return slices.Compare(first[:], second[:]) }) {
 		placed, err := place(rrset[0], rrset[1])
 		if err != nil {
 			return err
 		}
-		wanted[placed[0]] = append(wanted[placed[0]], desecRRset{placed[1], rrset[1], recordTTL, records[rrset]})
+		wanted[placed[0]] = append(wanted[placed[0]], dns01certificates.RRset{Subname: placed[1], Type: rrset[1], TTL: dns01certificates.RecordTTL, Records: records[rrset]})
 	}
 
 	// changed holds the RRsets of each zone that differ from the zone's own, and permitted names them.
-	changed := map[string][]desecRRset{}
+	changed := map[string][]dns01certificates.RRset{}
 	var permitted [][3]string
 	for _, zone := range slices.Sorted(maps.Keys(wanted)) {
-		held, err := managementClient.rrsets(ctx, zone)
+		held, err := managementClient.RRsets(ctx, zone)
 		if err != nil {
 			return err
 		}
@@ -169,7 +171,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 			// heldRecords and heldTTL are those of the zone's RRset, which the zone can lack.
 			var heldRecords []string
 			heldTTL := rrset.TTL
-			if index := slices.IndexFunc(held, func(candidate desecRRset) bool {
+			if index := slices.IndexFunc(held, func(candidate dns01certificates.RRset) bool {
 				return candidate.Subname == rrset.Subname && candidate.Type == rrset.Type
 			}); index >= 0 {
 				heldRecords, heldTTL = held[index].Records, held[index].TTL
@@ -177,7 +179,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 			// A domain's own TXT RRset can hold other services' records beside the SPF record, and they stay.
 			if rrset.Type == "TXT" && slices.Contains(domainNames, strings.TrimPrefix(rrset.Subname+"."+zone, ".")) {
 				for _, record := range heldRecords {
-					if !strings.HasPrefix(strings.ToLower(txtContent(record)), "v=spf1") {
+					if !strings.HasPrefix(strings.ToLower(dns01certificates.TXTContent(record)), "v=spf1") {
 						rrset.Records = append(rrset.Records, record)
 					}
 				}
@@ -188,7 +190,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 				for index, record := range records {
 					contents[index] = record
 					if rrset.Type == "TXT" {
-						contents[index] = txtContent(record)
+						contents[index] = dns01certificates.TXTContent(record)
 					}
 				}
 				slices.Sort(contents)
@@ -204,13 +206,13 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		log.Print("deSEC holds each record as the flags give it.")
 	} else {
 		maxAge := "04:00:00"
-		run, err := managementClient.createToken(ctx, desecToken{Name: runTokenName, MaxAge: &maxAge}, permitted)
+		run, err := managementClient.CreateToken(ctx, dns01certificates.Token{Name: runTokenName, MaxAge: &maxAge}, permitted)
 		if err != nil {
 			return err
 		}
-		defer func() { result = errors.Join(result, managementClient.deleteToken(run.ID)) }()
+		defer func() { result = errors.Join(result, managementClient.DeleteToken(run.ID)) }()
 		for _, zone := range slices.Sorted(maps.Keys(changed)) {
-			if err := (desec{*apiURL, run.Secret, managementClient.client}).write(ctx, zone, changed[zone]); err != nil {
+			if err := (dns01certificates.DeSEC{APIURL: *apiURL, Secret: run.Secret, Client: managementClient.Client}).Write(ctx, zone, changed[zone]); err != nil {
 				return err
 			}
 			for _, rrset := range changed[zone] {
@@ -229,9 +231,9 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 	if err != nil {
 		return err
 	}
-	serverToken := desecToken{Name: "solomail " + *hostname, AllowedSubnets: subnets}
+	serverToken := dns01certificates.Token{Name: "solomail " + *hostname, AllowedSubnets: subnets}
 	// scopes returns each policy as JSON, in an order that depends on the policies alone.
-	scopes := func(policies []desecPolicy) []string {
+	scopes := func(policies []dns01certificates.Policy) []string {
 		encoded := make([]string, len(policies))
 		for index, tokenPolicy := range policies {
 			scope, _ := json.Marshal(tokenPolicy)
@@ -240,19 +242,19 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		slices.Sort(encoded)
 		return encoded
 	}
-	wantedPolicies := scopes([]desecPolicy{{}, {&challenge[0], &challenge[1], &challenge[2], true}, {&tlsa[0], &tlsa[1], &tlsa[2], true}})
+	wantedPolicies := scopes([]dns01certificates.Policy{{}, {Zone: &challenge[0], Subname: &challenge[1], Type: &challenge[2], PermWrite: true}, {Zone: &tlsa[0], Subname: &tlsa[1], Type: &tlsa[2], PermWrite: true}})
 	kept := false
 	for _, token := range tokens {
 		if token.Name != serverToken.Name {
 			continue
 		}
-		policies, err := managementClient.policies(ctx, token.ID)
+		policies, err := managementClient.Policies(ctx, token.ID)
 		if err != nil {
 			return err
 		}
 		if !kept && slices.Equal(token.AllowedSubnets, serverToken.AllowedSubnets) && slices.Equal(scopes(policies), wantedPolicies) {
 			kept = true
-		} else if err := managementClient.deleteToken(token.ID); err != nil {
+		} else if err := managementClient.DeleteToken(token.ID); err != nil {
 			return err
 		}
 	}
@@ -260,7 +262,7 @@ func dnsCommand(ctx context.Context, arguments []string, terminal *os.File, outp
 		log.Print("deSEC holds the server's token for this address and these names, and its secret stays the one of the run that created it.")
 		return nil
 	}
-	created, err := managementClient.createToken(ctx, serverToken, [][3]string{challenge, tlsa})
+	created, err := managementClient.CreateToken(ctx, serverToken, [][3]string{challenge, tlsa})
 	if err != nil {
 		return err
 	}
