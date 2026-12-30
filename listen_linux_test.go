@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
 // inheritingCommand returns a solomail process that inherits the files as descriptors 3 and on, with the
@@ -39,7 +41,7 @@ func inheritingCommand(t *testing.T, files []*os.File, arguments ...string) (*ex
 	if err != nil {
 		t.Fatal(err)
 	}
-	passwordHash, err := hashPassword(typedPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(typedPassword, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

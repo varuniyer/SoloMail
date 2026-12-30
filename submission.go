@@ -2,60 +2,40 @@ package main
 
 import (
 	"bytes"
-	"crypto/pbkdf2"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
-	"strconv"
 	"strings"
 	"time"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
-// An account is the name of solomail's one user and the PBKDF2-HMAC-SHA-256 hash of that user's
-// password: the key that the iterations derive from the password and the salt.
+// An account is the name of solomail's one user and the check of that user's password hash.
 type account struct {
-	user       string
-	iterations int
-	salt       []byte
-	key        []byte
+	user  string
+	check *pbkdf2passwords.Check
 }
 
-// hashPassword returns the password's hash under a new random salt, in the form
-// "$pbkdf2-sha256$i=<iterations>$<salt>$<key>" with the salt and the key in base64 without padding.
-func hashPassword(password string, iterations int) (string, error) {
-	salt := make([]byte, 16)
-	rand.Read(salt)
-	key, err := pbkdf2.Key(sha256.New, password, salt, iterations, sha256.Size)
-	return fmt.Sprintf("$pbkdf2-sha256$i=%d$%s$%s", iterations, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), err
-}
-
-// accountOf returns the account of the user whose password has the hash, which must have the
-// form that hashPassword writes.
+// accountOf returns the account of the user whose password has the hash, which must be a line
+// of the form "$pbkdf2-sha256$i=<iterations>$<salt>$<key>".
 func accountOf(user, passwordHash string) (account, error) {
-	parts := strings.Split(passwordHash, "$")
-	if len(parts) == 5 && parts[0] == "" && parts[1] == "pbkdf2-sha256" && strings.HasPrefix(parts[2], "i=") {
-		iterations, iterationsErr := strconv.Atoi(parts[2][2:])
-		salt, saltErr := base64.RawStdEncoding.DecodeString(parts[3])
-		key, keyErr := base64.RawStdEncoding.DecodeString(parts[4])
-		if iterationsErr == nil && saltErr == nil && keyErr == nil && iterations > 0 && len(key) > 0 {
-			return account{user: user, iterations: iterations, salt: salt, key: key}, nil
-		}
+	check, err := pbkdf2passwords.DollarFirst.Read(passwordHash, nil)
+	if err != nil {
+		return account{}, errors.New("The password hash must be a line that \"solomail hash\" printed.")
 	}
-	return account{}, errors.New("The password hash must be a line that \"solomail hash\" printed.")
+	return account{user: user, check: check}, nil
 }
 
 // authenticates tells whether the name and the password are the account's. It derives the
 // password's key for every name, so a wrong name takes as long to refuse as a wrong password.
 func (loginAccount account) authenticates(user, password string) bool {
-	key, err := pbkdf2.Key(sha256.New, password, loginAccount.salt, loginAccount.iterations, len(loginAccount.key))
-	return subtle.ConstantTimeCompare([]byte(user), []byte(loginAccount.user)) == 1 && err == nil && subtle.ConstantTimeCompare(key, loginAccount.key) == 1
+	accepted := loginAccount.check.Accepts(password)
+	return subtle.ConstantTimeCompare([]byte(user), []byte(loginAccount.user)) == 1 && accepted
 }
 
 // A submission gives each connection of the submission listener a session that signs and queues

@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
 // spamLike and hamLike return a message of spam's words and one of ham's. The number makes each
@@ -220,7 +222,7 @@ func startFiltered(t *testing.T) (*store, *spamFilter, string, *tls.Config, stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	passwordHash, err := hashPassword(testPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

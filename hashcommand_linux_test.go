@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -45,7 +43,7 @@ func TestHashCommandHashesAPasswordTypedWithTheEchoOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	hashed, err := accountOf("me", strings.TrimSuffix(printed.String(), "\n"))
-	if err != nil || hashed.iterations != 600_000 || !hashed.authenticates("me", typedPassword) || hashed.authenticates("me", typedPassword+"\n") {
+	if err != nil || !strings.HasPrefix(printed.String(), "$pbkdf2-sha256$i=600000$") || !hashed.authenticates("me", typedPassword) || hashed.authenticates("me", typedPassword+"\n") {
 		t.Fatalf("the command printed %q, which reads with %v", printed, err)
 	}
 	if !terminalEchoes(t, person) {
@@ -79,87 +77,6 @@ func TestHashCommandTurnsTheEchoOnAgainOnASignal(t *testing.T) {
 				t.Error("the echo stayed off after the signal")
 			}
 		})
-	}
-}
-
-func TestHashCommandStopsAtATypedCtrlZWithTheTerminalsSettings(t *testing.T) {
-	terminal, person := openTerminal(t)
-	settings := func() (read syscall.Termios) {
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&read))); errno != 0 {
-			t.Fatal(errno)
-		}
-		return read
-	}
-	before := settings()
-	if before.Lflag&syscall.ECHO == 0 {
-		t.Fatal("a new pseudo-terminal has its echo off")
-	}
-	stopsRead, stopsWrite, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stopsRead.Close()
-	// TestMain runs this argument as a shell with job control, whose foreground job is "solomail hash".
-	shell, printed := exec.Command(os.Args[0], "job-control-shell"), new(bytes.Buffer)
-	shell.Stdin, shell.Stdout, shell.ExtraFiles = terminal, printed, []*os.File{stopsWrite}
-	shell.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-	prompted, err := shell.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := shell.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { shell.Process.Kill() })
-	stopsWrite.Close()
-	awaitPrompt := func() {
-		prompt := make([]byte, len("Password: "))
-		if _, err := io.ReadFull(prompted, prompt); err != nil || string(prompt) != "Password: " {
-			t.Fatalf("the command prompted with %q, %v", prompt, err)
-		}
-	}
-	awaitPrompt()
-	stops := bufio.NewReader(stopsRead)
-	var hashing, stopSignal int
-	if _, err := fmt.Fscanln(stops, &hashing); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := person.WriteString("\x1a"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fmt.Fscanln(stops, &stopSignal); err != nil || syscall.Signal(stopSignal) != syscall.SIGTSTP {
-		t.Fatalf("the shell saw the command stop under the signal %d, %v", stopSignal, err)
-	}
-	if stopped := settings(); stopped != before {
-		t.Fatalf("the terminal's settings are %+v while the command is stopped and were %+v before it", stopped, before)
-	}
-	// A shell may change the terminal's settings while a job is stopped, as this erase character stands for.
-	changed := before
-	changed.Cc[syscall.VERASE] = 'H' - '@'
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, terminal.Fd(), syscall.TCSETS, uintptr(unsafe.Pointer(&changed))); errno != 0 {
-		t.Fatal(errno)
-	}
-	if err := syscall.Kill(hashing, syscall.SIGCONT); err != nil {
-		t.Fatal(err)
-	}
-	awaitPrompt()
-	withoutEcho := changed
-	withoutEcho.Lflag &^= syscall.ECHO
-	if continued := settings(); continued != withoutEcho {
-		t.Fatalf("the terminal's settings are %+v while the continued command waits, and %+v are the changed settings without the echo", continued, withoutEcho)
-	}
-	if _, err := person.WriteString(typedPassword + "\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := shell.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	hashed, err := accountOf("me", strings.TrimSuffix(printed.String(), "\n"))
-	if err != nil || !hashed.authenticates("me", typedPassword) {
-		t.Fatalf("the command printed %q, which reads with %v", printed, err)
-	}
-	if after := settings(); after != changed {
-		t.Fatalf("the terminal's settings are %+v after the command and were %+v when it continued", after, changed)
 	}
 }
 

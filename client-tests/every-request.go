@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"PBKDF2-passwords/pseudoterminal"
 )
 
 const meUser = "me"
@@ -226,7 +228,7 @@ func everyRequest(solomail, work string) (failure error) {
 	if err != nil {
 		return err
 	}
-	hash, err := hashAtTerminal(solomail, mePassword)
+	hash, err := pseudoterminal.Hash(solomail, mePassword)
 	if err != nil {
 		return err
 	}

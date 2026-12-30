@@ -26,6 +26,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
 // lookupTime bounds the DNS lookups of one connection's blocklist check and of one message's
@@ -357,8 +359,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		// The count is the one that OWASP's Password Storage Cheat Sheet gives for PBKDF2-HMAC-SHA-256.
-		hash, err := hashPassword(password, 600_000)
+		hash, err := pbkdf2passwords.DollarFirst.Hash(password, pbkdf2passwords.Iterations, nil)
 		if err != nil {
 			log.Fatal(err)
 		}

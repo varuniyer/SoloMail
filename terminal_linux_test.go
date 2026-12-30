@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"syscall"
@@ -49,56 +48,5 @@ func awaitSilence(t *testing.T, person *os.File) {
 		if time.Now().After(deadline) {
 			t.Fatal("the echo stayed on")
 		}
-	}
-}
-
-func TestReadSecretTurnsTheEchoOffForTheRead(t *testing.T) {
-	terminal, person := openTerminal(t)
-	type outcome struct {
-		line string
-		err  error
-	}
-	read := make(chan outcome)
-	go func() {
-		line, err := readSecret(context.Background(), terminal, "")
-		read <- outcome{line, err}
-	}()
-	awaitSilence(t, person)
-	if _, err := person.WriteString("a secret of the test\n"); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-read; got.line != "a secret of the test" || got.err != nil {
-		t.Errorf("readSecret = %q, %v", got.line, got.err)
-	}
-	if !terminalEchoes(t, person) {
-		t.Error("the echo stayed off after the read")
-	}
-
-	// A signal ends the command's context, so the end of the context stands for one here.
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		line, err := readSecret(ctx, terminal, "")
-		read <- outcome{line, err}
-	}()
-	awaitSilence(t, person)
-	cancel()
-	if got := <-read; got.err != context.Canceled {
-		t.Errorf("readSecret = %q, %v under a canceled context", got.line, got.err)
-	}
-	if !terminalEchoes(t, person) {
-		t.Error("the echo stayed off after the context ended")
-	}
-}
-
-func TestReadSecretRefusesAFileOtherThanATerminal(t *testing.T) {
-	reading, writing, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reading.Close()
-	writing.WriteString("a secret of the test\n")
-	writing.Close()
-	if line, err := readSecret(context.Background(), reading, ""); err == nil {
-		t.Errorf("readSecret read %q from a pipe", line)
 	}
 }

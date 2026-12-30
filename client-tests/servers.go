@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"PBKDF2-passwords/pseudoterminal"
 )
 
 // serverGroup runs solomail processes for one test. work holds a certificate for localhost and 127.0.0.1 in
@@ -52,7 +54,7 @@ func (running *serverGroup) serve(user, password string, env []string, flags ...
 	if err := os.WriteFile(work+"/"+user+"-password", []byte(password+"\n"), 0o644); err != nil {
 		return err
 	}
-	hash, err := hashAtTerminal(running.solomail, password)
+	hash, err := pseudoterminal.Hash(running.solomail, password)
 	if err != nil {
 		return err
 	}

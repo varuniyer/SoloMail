@@ -24,6 +24,8 @@ import (
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 	"golang.org/x/crypto/pbkdf2"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
 const (
@@ -132,7 +134,7 @@ type submissionServers struct {
 // addresses me@example.org and example.net, with a new data directory and a fake relay that the
 // queue trusts and logs in to.
 func startSubmission(t *testing.T) *submissionServers {
-	passwordHash, err := hashPassword(testPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,11 +393,11 @@ func TestSubmittedMessageIsSigned(t *testing.T) {
 }
 
 func TestPasswordHash(t *testing.T) {
-	first, err := hashPassword(testPassword, 2)
+	first, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := hashPassword(testPassword, 2)
+	second, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 2, nil)
 	if err != nil || first == second || !strings.HasPrefix(first, "$pbkdf2-sha256$i=2$") {
 		t.Errorf("two hashes of one password are %q and %q, %v", first, second, err)
 	}
@@ -427,7 +429,7 @@ func TestPasswordHash(t *testing.T) {
 
 // With TLS ended by a proxy, a connection arrives in plain text and takes a login at once.
 func TestSubmissionWithTLSEndedByAProxyTakesALoginInPlainText(t *testing.T) {
-	passwordHash, err := hashPassword(testPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

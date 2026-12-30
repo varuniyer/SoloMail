@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"regexp"
 	"syscall"
+
+	"PBKDF2-passwords/pseudoterminal"
 )
 
 func copyFile(source, destination string) error {
@@ -44,7 +46,7 @@ func pebble(solomail, work string) error {
 	if err := run(static, "go", "test", "-c", "-o", testFiles+"/solomail-test", "."); err != nil {
 		return err
 	}
-	hash, err := hashAtTerminal(solomail, mePassword)
+	hash, err := pseudoterminal.Hash(solomail, mePassword)
 	if err != nil {
 		return err
 	}

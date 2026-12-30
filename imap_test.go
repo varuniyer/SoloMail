@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	pbkdf2passwords "PBKDF2-passwords"
 )
 
 const (
@@ -38,7 +40,7 @@ func startIMAPWithTimeouts(t testing.TB, timeout, idleTimeout, messageTimeout ti
 	if err != nil {
 		t.Fatal(err)
 	}
-	passwordHash, err := hashPassword(testPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1121,7 +1123,7 @@ func FuzzIMAPSession(fuzzer *testing.F) {
 	} {
 		fuzzer.Add([]byte(seed))
 	}
-	passwordHash, err := hashPassword(testPassword, 1)
+	passwordHash, err := pbkdf2passwords.DollarFirst.Hash(testPassword, 1, nil)
 	if err != nil {
 		fuzzer.Fatal(err)
 	}
