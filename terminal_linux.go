@@ -1,3 +1,5 @@
+//go:build arm64 || amd64
+
 package main
 
 import (
@@ -16,6 +18,7 @@ const (
 // when the process continues. os/signal keeps its handler for the signal once Notify names it, so the
 // kernel gets the default action for this stop alone.
 func stopProcess() {
+	// The four words are the kernel's signal action.
 	var defaultAction, notifyingAction [4]uintptr
 	// The kernel delivers a signal that a thread sends to itself before the call returns.
 	runtime.LockOSThread()

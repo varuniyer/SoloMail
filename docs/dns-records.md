@@ -25,4 +25,4 @@ solomail dns ... | ssh mail.example.org 'umask 077 && cat > desec-token.new && t
 - To get a new secret, delete the token `solomail <hostname>` in deSEC's web interface and run the command again.
 - The command waits as long as the `Retry-After` header of a 429 answer says, up to an hour, and then sends the request again. It reads the first 500 tokens and the first 500 RRsets of a zone, which is where deSEC's answers begin to come in pages, and deSEC answers a larger zone with an error.
 - `-desec-api` names the URL of another installation of deSEC's software in place of `https://desec.io/api/v1`.
-- The command builds for Linux and for macOS, whose terminal settings terminal_darwin.go names. On Linux the command stops under SIGTSTP at Ctrl-Z, and on macOS it stops under SIGSTOP.
+- The command builds for Linux on arm64 and amd64, where terminal_linux.go's saved signal action has the kernel's layout, and for macOS, whose terminal settings terminal_darwin.go names. On Linux the command stops under SIGTSTP at Ctrl-Z, and on macOS it stops under SIGSTOP.
