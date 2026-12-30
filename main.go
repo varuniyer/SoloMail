@@ -403,7 +403,7 @@ func main() {
 	messageTimeout := flag.Duration("message-timeout", 30*time.Minute, "time to wait for a client to send a whole message after DATA")
 	blocklists := flag.String("blocklists", "", "DNS blocklist zones that refuse a listed peer, separated by commas")
 	filtering := flag.Bool("spam-filter", true, "file each delivery in INBOX or Junk by a statistical spam filter")
-	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy")
+	mtaSTSListen := flag.String("mta-sts-listen", "", "address to serve the MTA-STS policy over HTTP on, for a web server to proxy, or fd/N for a listening stream socket inherited as descriptor N")
 	mtaSTSTLSListen := flag.String("mta-sts-tls-listen", "", "address to serve the MTA-STS policy over HTTPS on, for a server with -desec-token")
 	mtaSTSDomains := flag.String("mta-sts-domains", "", "domains whose \"mta-sts\" names the certificate of -mta-sts-tls-listen holds, separated by commas")
 	mtaSTSPolicy := mtaSTSFlags(flag.CommandLine)
@@ -448,12 +448,13 @@ func main() {
 	// because a listener's own descriptor takes the lowest free number.
 	const proxyRefusal = "With -tls-ended-by-proxy, solomail serves submission and IMAP on Unix sockets and loopback addresses alone, unlike %s."
 	var sockets []*os.File
-	for index, address := range []string{*listen, *submissionListen, *imapListen} {
+	named := map[uint64]bool{}
+	for index, address := range []string{*listen, *mtaSTSListen, *submissionListen, *imapListen} {
 		number, inherits := strings.CutPrefix(address, "fd/")
 		if !inherits {
 			host, _, err := net.SplitHostPort(address)
-			// SMTP, the first address, keeps STARTTLS behind a proxy, so it takes any address.
-			if ip := net.ParseIP(host); index > 0 && *tlsEndedByProxy && (err != nil || ip == nil || !ip.IsLoopback()) {
+			// SMTP keeps STARTTLS behind a proxy and the policy's listener serves public files, so the first two take any address.
+			if ip := net.ParseIP(host); index > 1 && *tlsEndedByProxy && (err != nil || ip == nil || !ip.IsLoopback()) {
 				log.Fatalf(proxyRefusal, address)
 			}
 			continue
@@ -466,6 +467,11 @@ func main() {
 		if err != nil || socketType != syscall.SOCK_STREAM {
 			log.Fatalf("%s must name a listening stream socket that solomail inherits.", address)
 		}
+		// A second file of one number would close whichever listener's duplicate took the number after the first file freed it.
+		if named[descriptor] {
+			log.Fatalf("%s names a descriptor that another flag names.", address)
+		}
+		named[descriptor] = true
 		sockets = append(sockets, os.NewFile(uintptr(descriptor), address))
 	}
 	inherited := map[string]net.Listener{}
@@ -474,9 +480,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		// The listener holds a duplicate, so a second flag that names this descriptor finds it closed.
+		// The listener holds a duplicate of the socket.
 		socket.Close()
-		if address, overTCP := listener.Addr().(*net.TCPAddr); *tlsEndedByProxy && overTCP && !address.IP.IsLoopback() && socket.Name() != *listen {
+		if address, overTCP := listener.Addr().(*net.TCPAddr); *tlsEndedByProxy && overTCP && !address.IP.IsLoopback() && socket.Name() != *listen && socket.Name() != *mtaSTSListen {
 			log.Fatalf(proxyRefusal, socket.Name()+" on "+address.String())
 		}
 		inherited[socket.Name()] = listener
@@ -627,8 +633,12 @@ func main() {
 		if publicKey != nil {
 			addWKDHandlers(router, publicKey)
 		}
+		policyListener, err := listenOn(*mtaSTSListen)
+		if err != nil {
+			log.Fatal(err)
+		}
 		go func() {
-			log.Fatal((&http.Server{Addr: *mtaSTSListen, Handler: router, ReadTimeout: *timeout, WriteTimeout: *timeout}).ListenAndServe())
+			log.Fatal((&http.Server{Handler: router, ReadTimeout: *timeout, WriteTimeout: *timeout}).Serve(policyListener))
 		}()
 	}
 	go func() {

@@ -3,11 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"io"
 	"net"
+	"net/http"
 	client "net/smtp"
 	"os"
 	"os/exec"
@@ -228,6 +231,59 @@ func TestInheritedSocketServesSMTPBehindAProxy(t *testing.T) {
 	}
 }
 
+func TestInheritedSocketServesThePolicyAndTheKey(t *testing.T) {
+	for name, network := range map[string]string{"a Unix socket": "unix", "a TCP socket on every IPv4 address": "tcp4"} {
+		t.Run(name, func(t *testing.T) {
+			address := "0.0.0.0:0"
+			if network == "unix" {
+				address = socketPath(t, "mta-sts")
+			}
+			policyFile, listening := listeningFile(t, network, address)
+			keyFile := filepath.Join(t.TempDir(), "key")
+			if err := os.WriteFile(keyFile, []byte("\xc6key"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			command, _, _ := inheritingCommand(t, []*os.File{policyFile}, "-tls-ended-by-proxy", "-submission-listen", "127.0.0.1:0", "-imap-listen", "127.0.0.1:0",
+				"-mta-sts-listen", "fd/3", "-pgp-public-key", keyFile)
+			var logged bytes.Buffer
+			command.Stderr = &logged
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			policyFile.Close()
+			t.Cleanup(func() {
+				command.Process.Kill()
+				command.Wait()
+				if t.Failed() {
+					t.Logf("solomail logged %q", &logged)
+				}
+			})
+			reached := listening.String()
+			if overTCP, isTCP := listening.(*net.TCPAddr); isTCP {
+				reached = net.JoinHostPort("127.0.0.1", strconv.Itoa(overTCP.Port))
+			}
+			// A web server that proxies the listener connects to the socket and sends the name of the policy's domain as the host.
+			proxy := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, listening.Network(), reached)
+			}}}
+			for path, want := range map[string]string{
+				"/.well-known/mta-sts.txt": "version: STSv1\r\nmode: enforce\r\nmx: " + serverName + "\r\nmax_age: 604800\r\n",
+				"/.well-known/openpgpkey/example.net/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q": "\xc6key",
+			} {
+				response, err := proxy.Get("http://mta-sts.example.net" + path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(response.Body)
+				response.Body.Close()
+				if response.StatusCode != http.StatusOK || string(body) != want {
+					t.Errorf("%s = %d, %q", path, response.StatusCode, body)
+				}
+			}
+		})
+	}
+}
+
 // authentication makes an SMTP login see a connection as encrypted, which it is below the client.
 type authentication struct{ client.Auth }
 
@@ -269,28 +325,32 @@ func TestInheritedDescriptorsThatStopTheStart(t *testing.T) {
 		}
 	}
 	type openFiles = []func(*testing.T) *os.File
-	const proxy, notStream = "Unix sockets and loopback addresses alone", "must name a listening stream socket"
+	const proxy, notStream, namedTwice = "Unix sockets and loopback addresses alone", "must name a listening stream socket", "names a descriptor that another flag names"
 	for name, refused := range map[string]struct {
 		files            openFiles
 		submission, imap string
 		refusal          string
+		more             []string
 	}{
-		"submission on every IPv4 address": {openFiles{everyAddress("tcp4", "0.0.0.0:0"), unixFile}, "fd/3", "fd/4", proxy},
-		"IMAP on every IPv4 address":       {openFiles{unixFile, everyAddress("tcp4", "0.0.0.0:0")}, "fd/3", "fd/4", proxy},
-		"IMAP on every address":            {openFiles{loopbackFile, everyAddress("tcp", ":0")}, "fd/3", "fd/4", proxy},
-		"an address to listen on":          {openFiles{unixFile}, "fd/3", "0.0.0.0:0", proxy},
-		"a datagram socket":                {openFiles{datagramFile, unixFile}, "fd/3", "fd/4", notStream},
-		"a file":                           {openFiles{unixFile, regularFile}, "fd/3", "fd/4", notStream},
-		"a descriptor left out":            {openFiles{unixFile}, "fd/3", "fd/4", notStream},
-		"a number that is no descriptor":   {openFiles{unixFile}, "fd/3", "fd/-1", notStream},
-		"one descriptor for both":          {openFiles{unixFile}, "fd/3", "fd/3", "bad file descriptor"},
+		"submission on every IPv4 address":   {openFiles{everyAddress("tcp4", "0.0.0.0:0"), unixFile}, "fd/3", "fd/4", proxy, nil},
+		"IMAP on every IPv4 address":         {openFiles{unixFile, everyAddress("tcp4", "0.0.0.0:0")}, "fd/3", "fd/4", proxy, nil},
+		"IMAP on every address":              {openFiles{loopbackFile, everyAddress("tcp", ":0")}, "fd/3", "fd/4", proxy, nil},
+		"an address to listen on":            {openFiles{unixFile}, "fd/3", "0.0.0.0:0", proxy, nil},
+		"a datagram socket":                  {openFiles{datagramFile, unixFile}, "fd/3", "fd/4", notStream, nil},
+		"a file":                             {openFiles{unixFile, regularFile}, "fd/3", "fd/4", notStream, nil},
+		"a descriptor left out":              {openFiles{unixFile}, "fd/3", "fd/4", notStream, nil},
+		"a number that is no descriptor":     {openFiles{unixFile}, "fd/3", "fd/-1", notStream, nil},
+		"one descriptor for both":            {openFiles{unixFile}, "fd/3", "fd/3", namedTwice, nil},
+		"one descriptor under two spellings": {openFiles{unixFile}, "fd/3", "fd/03", namedTwice, nil},
+		// The duplicate that the policy's listener holds would take the number that the first flag's file frees.
+		"one descriptor for two flags around another": {openFiles{unixFile, unixFile}, "fd/3", "127.0.0.1:0", namedTwice, []string{"-listen", "fd/3", "-mta-sts-listen", "fd/4"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var files []*os.File
 			for _, open := range refused.files {
 				files = append(files, open(t))
 			}
-			command, _, _ := inheritingCommand(t, files, "-tls-ended-by-proxy", "-submission-listen", refused.submission, "-imap-listen", refused.imap)
+			command, _, _ := inheritingCommand(t, files, append([]string{"-tls-ended-by-proxy", "-submission-listen", refused.submission, "-imap-listen", refused.imap}, refused.more...)...)
 			var logged bytes.Buffer
 			command.Stderr = &logged
 			if err := command.Start(); err != nil {
