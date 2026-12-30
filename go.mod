@@ -3,6 +3,7 @@ module SoloMail
 go 1.27
 
 require (
+	DNS-01-certificates v0.0.0
 	Go-CI-checks v0.0.0
 	PBKDF2-passwords v0.0.0
 	blitiri.com.ar/go/spf v1.6.0
@@ -15,6 +16,8 @@ require (
 )
 
 require github.com/emersion/go-message v0.18.2 // indirect
+
+replace DNS-01-certificates => ../DNS-01-certificates
 
 replace Go-CI-checks => ../Go-CI-checks
 

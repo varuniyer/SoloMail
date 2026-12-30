@@ -238,13 +238,19 @@ func TestPebble(t *testing.T) {
 		}
 		return nil
 	}
-	state := func() (stored certificateState) {
-		content, err := os.ReadFile(filepath.Join(data, certificatesName))
-		if err == nil {
-			err = json.Unmarshal(content, &stored)
-		}
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
+	// state returns the chains and the TLSA state that the data directory's two files hold.
+	state := func() (stored struct {
+		Chains map[string]string
+		tlsaState
+	}) {
+		for name, value := range map[string]any{certificatesName: &stored, tlsaStateName: &stored.tlsaState} {
+			content, err := os.ReadFile(filepath.Join(data, name))
+			if err == nil {
+				err = json.Unmarshal(content, value)
+			}
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
 		}
 		return stored
 	}
@@ -295,10 +301,10 @@ func TestPebble(t *testing.T) {
 	// and makes the key's record the RRset's one record.
 	process.Process.Kill()
 	process.Wait()
-	stored := state()
+	stored := state().tlsaState
 	past := time.Now().Add(-time.Second)
 	stored.KeyServedFrom = &past
-	if err := saveJSON(filepath.Join(data, certificatesName), stored); err != nil {
+	if err := saveJSON(filepath.Join(data, tlsaStateName), stored); err != nil {
 		t.Fatal(err)
 	}
 	_, serverOutput := serve()

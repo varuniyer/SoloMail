@@ -41,7 +41,7 @@ func unprivilegedChecks(work string) error {
 			if err := gocichecks.Run(log, repository, nil, "go", "vet", "./..."); err != nil {
 				return err
 			}
-			if err := gocichecks.OutsideImports(log, repository, nil, []string{"PBKDF2-passwords"}, packages...); err != nil {
+			if err := gocichecks.OutsideImports(log, repository, nil, []string{"DNS-01-certificates", "PBKDF2-passwords"}, packages...); err != nil {
 				return err
 			}
 			return gocichecks.Run(log, repository, nil, "go", "run", "golang.org/x/vuln/cmd/govulncheck@latest", "./...")
@@ -85,8 +85,8 @@ func main() {
 		if len(os.Args) == 3 && os.Args[1] == unprivilegedFlag {
 			return unprivilegedChecks(os.Args[2])
 		}
-		// go.mod replaces PBKDF2-passwords with the directory beside the repository.
-		work, err := gocichecks.WorkDirectory(map[string]string{repositoryName: ".", "PBKDF2-passwords": "../PBKDF2-passwords"})
+		// go.mod replaces DNS-01-certificates and PBKDF2-passwords with the directories beside the repository.
+		work, err := gocichecks.WorkDirectory(map[string]string{repositoryName: ".", "DNS-01-certificates": "../DNS-01-certificates", "PBKDF2-passwords": "../PBKDF2-passwords"})
 		if work != "" {
 			defer os.RemoveAll(work)
 		}

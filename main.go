@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	dns01certificates "DNS-01-certificates"
 	pbkdf2passwords "PBKDF2-passwords"
 )
 
@@ -516,7 +517,7 @@ func main() {
 		for _, domain := range strings.FieldsFunc(*mtaSTSDomains, listSeparator) {
 			mtaSTSNames = append(mtaSTSNames, "mta-sts."+strings.ToLower(domain))
 		}
-		obtained, err := openCertificates(filepath.Join(*dataDirectory, certificatesName), *hostname, mtaSTSNames, desec{*desecAPI, strings.TrimSpace(string(desecToken)), httpsClient(nil)}, *acmeDirectory)
+		obtained, err := openCertificates(*dataDirectory, *hostname, mtaSTSNames, dns01certificates.DeSEC{APIURL: *desecAPI, Secret: strings.TrimSpace(string(desecToken)), Client: dns01certificates.HTTPSClient(nil)}, *acmeDirectory)
 		if err != nil {
 			log.Fatal(err)
 		}
