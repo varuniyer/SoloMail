@@ -91,7 +91,6 @@ type imapServer struct {
 	idleTimeout    time.Duration
 	messageTimeout time.Duration
 	loginPause     time.Duration
-	connections    chan struct{}
 	largeMessages  *largeMessages
 }
 
@@ -121,8 +120,7 @@ type fetchItem struct {
 	first, count         int64
 }
 
-// serveConnection speaks IMAP with one client until either side ends the connection. The capacity
-// of connections is the number of clients that the server speaks with at a time.
+// serveConnection speaks IMAP with one client until either side ends the connection.
 func (imapService *imapServer) serveConnection(socket net.Conn) {
 	defer socket.Close()
 	// The writer's buffer writes to the socket whenever it fills, so the socket sets each write's deadline.
@@ -136,13 +134,6 @@ func (imapService *imapServer) serveConnection(socket net.Conn) {
 	}
 	socket.SetDeadline(time.Now().Add(imapService.timeout))
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && encrypted.Handshake() != nil {
-		return
-	}
-	select {
-	case imapService.connections <- struct{}{}:
-		defer func() { <-imapService.connections }()
-	default:
-		untagged("BYE The server speaks with as many clients as it takes at a time.")
 		return
 	}
 	// readLine returns the client's next line without its CRLF, or false after its answer to a line

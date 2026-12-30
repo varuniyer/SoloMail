@@ -379,7 +379,7 @@ func main() {
 	submissionListen := flag.String("submission-listen", "127.0.0.1:4650", "address to serve submission on, or fd/N for a listening stream socket inherited as descriptor N")
 	imapListen := flag.String("imap-listen", "127.0.0.1:9930", "address to serve IMAP on, or fd/N for a listening stream socket inherited as descriptor N")
 	tlsEndedByProxy := flag.Bool("tls-ended-by-proxy", false, "serve submission and IMAP without TLS, for a proxy on this machine that ends TLS, on Unix sockets and loopback addresses alone")
-	imapConnections := flag.Int("imap-connections", 50, "number of IMAP clients to speak with at a time")
+	smtpConnections := flag.Int("smtp-connections", 50, "number of SMTP clients to speak with at a time, at least 1")
 	dataDirectory := flag.String("data-directory", "", "directory that holds the mailboxes and the queue")
 	hostname := flag.String("hostname", "", "name that the server gives for itself")
 	recipients := flag.String("recipients", "", "addresses and domains to accept mail for, separated by commas")
@@ -417,6 +417,9 @@ func main() {
 	}
 	if *largeMessageCount < 1 {
 		log.Fatal("solomail takes a -large-message-count of at least 1.")
+	}
+	if *smtpConnections < 1 {
+		log.Fatal("solomail takes an -smtp-connections of at least 1.")
 	}
 	if (*certificateFile == "") != (*certificateKeyFile == "") || (*desecTokenFile == "") == (*certificateFile == "") {
 		log.Fatal("solomail takes either -desec-token or both -certificate and -certificate-key.")
@@ -603,6 +606,8 @@ func main() {
 	serving := server{largeMessages: large, hostname: *hostname, messageBytes: *messageBytes, recipientLimit: *recipientLimit, timeout: *timeout, messageTimeout: *messageTimeout, encryption: encryption, newSession: receiving.newSession}
 	submissionServing := serving
 	submissionServing.account, submissionServing.tlsEndedByProxy, submissionServing.newSession = &account, *tlsEndedByProxy, submitting.newSession
+	// Only the SMTP listener takes the bound, so its clients leave the submission listener open to the user.
+	serving.connections = make(chan struct{}, *smtpConnections)
 	go func() { log.Fatal(submissionServing.serve(submissionListener)) }()
 	imapListener, err := listenForUser(*imapListen)
 	if err != nil {
@@ -611,7 +616,7 @@ func main() {
 	// RFC 3501 section 5.4 asks for 30 minutes before a logged-in client's connection times out.
 	go func() {
 		log.Fatal((&imapServer{largeMessages: large, account: &account, store: opened, filter: receiving.filter, messageBytes: *messageBytes, timeout: *timeout, idleTimeout: max(*timeout, 30*time.Minute),
-			messageTimeout: *messageTimeout, loginPause: 2 * time.Second, connections: make(chan struct{}, *imapConnections)}).serve(imapListener))
+			messageTimeout: *messageTimeout, loginPause: 2 * time.Second}).serve(imapListener))
 	}()
 	if *mtaSTSListen != "" {
 		policy, err := mtaSTSPolicy(*hostname)

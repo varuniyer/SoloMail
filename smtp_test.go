@@ -175,6 +175,37 @@ func TestConnectionEndsAfterTooManyCommands(t *testing.T) {
 	}
 }
 
+func TestServerSpeaksWithItsConnectionsAtATime(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go (&server{hostname: serverName, timeout: timeout, connections: make(chan struct{}, 2)}).serve(listener)
+	address := listener.Addr().String()
+	// requireRefusal fails the test unless a further client gets the 421 reply in place of the greeting.
+	requireRefusal := func() {
+		t.Helper()
+		refused, err := textproto.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer refused.Close()
+		if _, text, err := refused.ReadResponse(421); err != nil || !strings.HasPrefix(text, "4.3.2 ") {
+			t.Errorf("a client past the bound got %q, %v", text, err)
+		}
+		closed(t, refused)
+	}
+	first, second := plainText(t, address), plainText(t, address)
+	requireRefusal()
+	sendLineExpectingCode(t, first, "QUIT", 221)
+	closed(t, first)
+	third := plainText(t, address)
+	requireRefusal()
+	sendLineExpectingCode(t, second, "NOOP", 250)
+	sendLineExpectingCode(t, third, "NOOP", 250)
+}
+
 func TestSlowMessageEndsTheConnection(t *testing.T) {
 	address, data, encryption := startWithTimeouts(t, fakeResolver{}, shortTimeout, shortMessageTimeout)
 	text := encryptedText(t, address, encryption)

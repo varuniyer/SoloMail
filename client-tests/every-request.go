@@ -308,7 +308,7 @@ func everyRequest(solomail, work string) (failure error) {
 	with := func(more ...string) []string { return append(append([]string{}, served...), more...) }
 	for _, arguments := range [][]string{
 		{"-help"}, {"-hostname", "x"},
-		with("-large-message-count", "0"), with("-certificate-key", ""), with("-mta-sts-domains", "example.org"), with("-delivery-socket", "x"),
+		with("-large-message-count", "0"), with("-smtp-connections", "0"), with("-certificate-key", ""), with("-mta-sts-domains", "example.org"), with("-delivery-socket", "x"),
 		with("-pgp-public-key", work+"/absent"), with("-pgp-public-key", work+"/key.pem", "-mta-sts-listen", "127.0.0.1:0"),
 		with("-listen", "fd/x"), with("-listen", "fd/99"), with("-tls-ended-by-proxy", "-imap-listen", "192.0.2.1:1"), with("-listen", "no.such.host.invalid:25"),
 		with("-password-hash", work+"/absent"), with("-password-hash", work+"/key.pem"), with("-dkim-key", work+"/absent"), with("-dkim-key", work+"/me-password"),
@@ -481,7 +481,7 @@ func everyRequest(solomail, work string) (failure error) {
 		}
 	}
 	const secondSMTPPort, secondSubmissionPort, secondIMAPPort = "2529", "4659", "9939"
-	server, err = start(nil, append(common, "-listen", loopback+secondSMTPPort, "-submission-listen", loopback+secondSubmissionPort, "-imap-listen", loopback+secondIMAPPort, "-imap-connections", "1")...)
+	server, err = start(nil, append(common, "-listen", loopback+secondSMTPPort, "-submission-listen", loopback+secondSubmissionPort, "-imap-listen", loopback+secondIMAPPort)...)
 	if err != nil {
 		return err
 	}
@@ -508,15 +508,5 @@ func everyRequest(solomail, work string) (failure error) {
 	}
 	defer socket.connection.Close()
 	socket.reader.ReadString('\n')
-	if err := errors.Join(socket.imap("LOGIN "+meUser+" "+mePassword, "OK"), socket.imap("CREATE Locked", "NO")); err != nil {
-		return err
-	}
-	// The one IMAP connection that the server takes is in use, so a second one ends at once.
-	second, err := openDialog("tcp", loopback+secondIMAPPort, roots, true)
-	if err != nil {
-		return err
-	}
-	defer second.connection.Close()
-	_, err = io.ReadAll(second.reader)
-	return err
+	return errors.Join(socket.imap("LOGIN "+meUser+" "+mePassword, "OK"), socket.imap("CREATE Locked", "NO"))
 }

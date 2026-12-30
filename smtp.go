@@ -37,6 +37,9 @@ type server struct {
 	tlsEndedByProxy bool
 	largeMessages   *largeMessages
 	newSession      func(*serverConnection) session
+	// The capacity of connections is the number of clients that the server speaks with at a time,
+	// and connections is nil for a listener without that bound.
+	connections chan struct{}
 }
 
 // A serverConnection is what a session knows of its client: the peer's TCP address, which is nil over a
@@ -115,6 +118,15 @@ func (smtpService *server) serveConnection(socket net.Conn) {
 	}
 	if encrypted, fromFirstByte := socket.(*tls.Conn); fromFirstByte && !handshake(encrypted) {
 		return
+	}
+	if smtpService.connections != nil {
+		select {
+		case smtpService.connections <- struct{}{}:
+			defer func() { <-smtpService.connections }()
+		default:
+			answer(421, "4.3.2 The server speaks with as many clients as it takes at a time.")
+			return
+		}
 	}
 	if smtpService.tlsEndedByProxy {
 		active = smtpService.newSession(connection)

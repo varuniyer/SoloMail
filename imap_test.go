@@ -24,7 +24,6 @@ const (
 	imapIdleTimeout      = 3 * time.Minute
 	shortIMAPIdleTimeout = 3 * time.Second
 	imapLoginPause       = 100 * time.Millisecond
-	imapConnections      = 20
 )
 
 // startIMAP serves a new store over IMAP on a loopback port for the test's user. It returns the
@@ -53,7 +52,7 @@ func startIMAPWithTimeouts(t testing.TB, timeout, idleTimeout, messageTimeout ti
 		t.Fatal(err)
 	}
 	serving := &imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: idleTimeout,
-		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}
+		messageTimeout: messageTimeout, loginPause: imapLoginPause}
 	go serving.serve(listener)
 	t.Cleanup(func() { listener.Close() })
 	return serving, listener.Addr().String(), &tls.Config{RootCAs: trusted, ServerName: "127.0.0.1"}
@@ -357,38 +356,6 @@ func TestIMAPLiteralIsDataWhateverItHolds(t *testing.T) {
 	message := "Subject: a\r\n\r\nt7 DELETE Trash\r\n"
 	lines.sendAndRequireOK(fmt.Sprintf("APPEND INBOX {%d+}\r\n%s", len(message), message))
 	requireResponses(t, lines.sendAndRequireOK(`LIST "" Trash`), `* LIST (\HasNoChildren \Trash) "." "Trash"`)
-}
-
-func TestIMAPServerSpeaksWithItsConnectionLimitOfClients(t *testing.T) {
-	_, address, encryption := startIMAP(t)
-	var connected []*imapLines
-	for range imapConnections {
-		connected = append(connected, dialIMAP(t, address, encryption))
-	}
-	socket, err := tls.Dial("tcp", address, encryption)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer socket.Close()
-	(&imapLines{t: t, socket: socket, reader: bufio.NewReader(socket)}).ended()
-	connected[0].command("LOGOUT")
-	// The server frees the place after it has closed the connection.
-	connected[0].reader.ReadString('\n')
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		socket, err := tls.Dial("tcp", address, encryption)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer socket.Close()
-		greeting, _ := bufio.NewReader(socket).ReadString('\n')
-		if strings.HasPrefix(greeting, "* OK ") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the server greeted with %q after a client had left", greeting)
-		}
-	}
 }
 
 func TestIMAPConnectionEndsAfterItsIdleTime(t *testing.T) {
@@ -1174,7 +1141,7 @@ func FuzzIMAPSession(fuzzer *testing.F) {
 				t.Fatal(err)
 			}
 		}
-		serving := &imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: timeout, messageTimeout: timeout, connections: make(chan struct{}, 1)}
+		serving := &imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, messageBytes: messageBytes, timeout: timeout, idleTimeout: timeout, messageTimeout: timeout}
 		clientEnd, serverEnd := net.Pipe()
 		client := tls.Client(clientEnd, &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"})
 		ended := make(chan struct{})

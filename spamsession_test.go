@@ -231,7 +231,7 @@ func startFiltered(t *testing.T) (*store, *spamFilter, string, *tls.Config, stri
 	go (&server{largeMessages: newLargeMessages(2), hostname: serverName, messageBytes: messageBytes, recipientLimit: recipientLimit, timeout: timeout, messageTimeout: messageTimeout, encryption: encryption,
 		newSession: (&backend{hostname: serverName, store: data, recipients: map[string]bool{"me@example.org": true}, resolver: fakeResolver{}, filter: filter}).newSession}).serve(listener)
 	go (&imapServer{largeMessages: newLargeMessages(2), account: &account, store: data, filter: filter, messageBytes: messageBytes, timeout: timeout, idleTimeout: imapIdleTimeout,
-		messageTimeout: messageTimeout, loginPause: imapLoginPause, connections: make(chan struct{}, imapConnections)}).serve(imapListener)
+		messageTimeout: messageTimeout, loginPause: imapLoginPause}).serve(imapListener)
 	t.Cleanup(func() {
 		listener.Close()
 		imapListener.Close()
